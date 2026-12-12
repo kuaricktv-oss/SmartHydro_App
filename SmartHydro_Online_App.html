@@ -1,0 +1,2123 @@
+<!DOCTYPE html>
+<!-- SmartHydro Pro v11.1 S3 Online Cloud Controller PWA (Build: v11.1.2-github-pwa) -->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#020c06">
+<meta name="description" content="SmartHydro Pro v11.1 S3 Online Controller — Exact mirror of ESP32-S3-N16R8 local controller via Firebase Cloud, Android installable PWA, with built-in pop-up notification blocker.">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="SmartHydro S3">
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+<link rel="apple-touch-icon" href="./icons/icon-192.png">
+<title>SmartHydro Pro v11.1 S3 | Online Cloud Controller</title>
+<script>
+/* ===== LAYER 1 & 2: EARLY POP-UP & NOTIFICATION SHIELD (Runs before any page script) ===== */
+(function(){
+  window.__SH_BLOCKED_COUNT__ = 0;
+  window.__SH_ALLOW_POPUP_ONCE__ = false;
+  function noteBlocked(reason){
+    window.__SH_BLOCKED_COUNT__++;
+    try{ window.dispatchEvent(new CustomEvent('sh:popup-blocked',{detail:{reason:reason,count:window.__SH_BLOCKED_COUNT__}})); }catch(_){}
+  }
+  window.__shNoteBlocked = noteBlocked;
+
+  // 1. Block Browser & Android System Notification API completely
+  try{
+    function BlockedNotification(title){ noteBlocked('Notification: '+String(title||'')); }
+    BlockedNotification.permission = 'denied';
+    BlockedNotification.requestPermission = function(cb){
+      noteBlocked('Notification.requestPermission');
+      if(typeof cb==='function'){ try{ cb('denied'); }catch(_){} }
+      return Promise.resolve('denied');
+    };
+    Object.defineProperty(window,'Notification',{ value:BlockedNotification, configurable:true, writable:true });
+  }catch(_){
+    try{ if('Notification' in window){ window.Notification.requestPermission = function(){ noteBlocked('Notification.requestPermission'); return Promise.resolve('denied'); }; } }catch(__){}
+  }
+
+  // 2. Block ServiceWorker showNotification & PushManager subscribe
+  try{
+    if('ServiceWorkerRegistration' in window && ServiceWorkerRegistration.prototype){
+      ServiceWorkerRegistration.prototype.showNotification = function(t){ noteBlocked('SW.showNotification: '+String(t||'')); return Promise.resolve(); };
+    }
+    if('PushManager' in window && PushManager.prototype){
+      PushManager.prototype.subscribe = function(){ noteBlocked('PushManager.subscribe'); return Promise.reject(new Error('Notifications blocked by SmartHydro Shield')); };
+    }
+  }catch(_){}
+
+  // 3. Block native browser alert(), confirm(), prompt() modal pop-ups
+  window.alert = function(m){ noteBlocked('alert: '+String(m||'')); };
+  window.confirm = function(m){ noteBlocked('confirm: '+String(m||'')); return false; };
+  window.prompt = function(m){ noteBlocked('prompt: '+String(m||'')); return null; };
+
+  // 4. Block unsolicited pop-up windows (allow only explicit user Local LAN bridge taps)
+  var nativeOpen = window.open ? window.open.bind(window) : null;
+  window.open = function(url, target, features){
+    if(window.__SH_ALLOW_POPUP_ONCE__ && nativeOpen){
+      window.__SH_ALLOW_POPUP_ONCE__ = false;
+      return nativeOpen(url, target || '_blank', 'noopener,noreferrer');
+    }
+    noteBlocked('window.open: '+String(url||''));
+    return null;
+  };
+})();
+</script>
+<style>
+:root{--bg-deep:#020c06;--neon-green:#10b981;--neon-bright:#22c55e;--neon-lime:#4ade80;--neon-cyan:#06b6d4;--neon-amber:#f59e0b;--neon-purple:#a855f7;--neon-red:#ef4444;--text-main:#f8fafc;--text-sub:#cbd5e1;--text-muted:#94a3b8;--border-glass:rgba(52,211,153,.38);--radius-xl:22px;--radius-lg:18px;--safe-top:env(safe-area-inset-top,0px);--safe-bottom:env(safe-area-inset-bottom,0px)}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html{font-size:16px;scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background-color:var(--bg-deep);background-image:radial-gradient(circle at 10% 10%,rgba(34,197,94,.22) 0%,transparent 40%),radial-gradient(circle at 90% 15%,rgba(6,182,212,.16) 0%,transparent 42%),linear-gradient(180deg,#020e07 0%,#051c10 52%,#020904 100%);background-attachment:fixed;color:var(--text-main);min-height:100vh;min-height:100dvh;padding:calc(12px + var(--safe-top)) 14px calc(88px + var(--safe-bottom)) 14px;overflow-x:hidden;line-height:1.45}
+.tnum{font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
+.wrap{width:100%;max-width:540px;margin:0 auto}
+@media(min-width:768px){body{padding:20px 28px calc(98px + var(--safe-bottom)) 28px}.wrap{max-width:960px}}
+@media(min-width:1120px){.wrap{max-width:1100px}}
+#toastBox{position:fixed;top:calc(14px + var(--safe-top));left:50%;transform:translateX(-50%);z-index:10000;display:none;flex-direction:column;gap:8px;width:calc(100% - 28px);max-width:420px;pointer-events:none}
+#toastBox.allow{display:flex}
+.toast{pointer-events:auto;padding:12px 16px;border-radius:14px;background:rgba(6,34,21,.96);border:1.5px solid #4ade80;color:#f8fafc;font-size:.82rem;font-weight:700;box-shadow:0 10px 28px rgba(0,0,0,.65);backdrop-filter:blur(14px)}
+.toast.warn{border-color:#fbbf24;background:rgba(42,24,6,.96)}
+.toast.err{border-color:#f87171;background:rgba(48,12,12,.96)}
+.top-bar{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 2px 10px 2px}
+.brand-row{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+.leaf-logo{width:40px;height:40px;border-radius:13px;background:radial-gradient(circle at 30% 30%,rgba(34,197,94,.38),rgba(5,46,22,.94));border:1.5px solid rgba(74,222,128,.65);box-shadow:0 0 18px rgba(34,197,94,.4);display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.brand-title{min-width:0;flex:1}
+.brand-title h1{font-size:clamp(.98rem,3.6vw,1.32rem);font-weight:800;letter-spacing:-.02em;color:#fff;line-height:1.18;display:flex;align-items:center;flex-wrap:wrap;gap:4px}
+.brand-title p{font-size:.71rem;color:#a7f3d0;font-weight:600;opacity:.92;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.top-icons{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.icon-btn{position:relative;width:36px;height:36px;border-radius:50%;background:rgba(14,38,25,.88);border:1.2px solid rgba(52,211,153,.42);display:flex;align-items:center;justify-content:center;color:#f8fafc;cursor:pointer;transition:transform .12s ease,border-color .2s ease}
+.icon-btn:active{transform:scale(.94)}
+.icon-btn.muted{border-color:rgba(74,222,128,.8);background:rgba(6,78,59,.6);color:#86efac}
+.icon-btn.install-ready{border-color:#38bdf8;background:rgba(6,78,108,.68);color:#7dd3fc;display:flex}
+.notif-badge{position:absolute;top:-3px;right:-3px;background:#10b981;color:#022c22;font-size:.58rem;font-weight:800;min-width:16px;height:16px;padding:0 4px;border-radius:999px;display:flex;align-items:center;justify-content:center;border:1.5px solid #020c06}
+.notif-badge.warn{background:#ef4444;color:#fff}
+.avatar-circle{width:36px;height:36px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#4ade80 0%,#059669 100%);border:1.5px solid #86efac;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.pills-row{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
+.conn-pill{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;background:rgba(8,52,33,.78);border:1px solid rgba(52,211,153,.52);color:#d1fae5;font-size:.73rem;font-weight:700;max-width:100%;cursor:pointer}
+.pulse-dot{width:8px;height:8px;border-radius:50%;background:#4ade80;box-shadow:0 0 8px #4ade80;animation:pulseGlow 2s infinite;flex-shrink:0}
+@keyframes pulseGlow{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.88)}}
+.state-pill{display:inline-flex;align-items:center;gap:6px;padding:6px 13px;border-radius:999px;background:linear-gradient(90deg,rgba(6,78,59,.92),rgba(20,83,45,.95));border:1px solid #4ade80;color:#fff;font-size:.72rem;font-weight:800;cursor:pointer}
+.silent-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;margin-bottom:12px;border-radius:12px;background:rgba(4,24,14,.76);border:1px solid rgba(52,211,153,.24);font-size:.71rem;color:#a7f3d0;font-weight:600}
+.silent-bar-left{display:flex;align-items:center;gap:7px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shield-chip{flex-shrink:0;padding:2px 8px;border-radius:999px;background:rgba(16,185,129,.22);border:1px solid rgba(74,222,128,.55);color:#6ee7b7;font-size:.63rem;font-weight:800;cursor:pointer}
+.shield-chip.off{background:rgba(245,158,11,.22);border-color:rgba(251,191,36,.6);color:#fde68a}
+.hero-banner{position:relative;border-radius:var(--radius-xl);padding:16px 18px;margin-bottom:14px;background:linear-gradient(105deg,rgba(3,28,15,.96) 0%,rgba(6,52,28,.88) 55%,rgba(16,185,129,.28) 100%);border:1.5px solid rgba(74,222,128,.62);box-shadow:0 10px 26px rgba(0,0,0,.55);display:none;justify-content:space-between;align-items:center;gap:14px;overflow:hidden}
+.hero-banner.warn{background:linear-gradient(105deg,rgba(38,22,5,.96) 0%,rgba(68,38,8,.88) 55%,rgba(245,158,11,.26) 100%);border-color:rgba(251,191,36,.7)}
+.telemetry-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px;margin-bottom:14px}
+@media(min-width:860px){.telemetry-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}}
+@media(max-width:350px){.telemetry-grid{grid-template-columns:1fr}}
+.t-card{position:relative;border-radius:var(--radius-lg);padding:13px 13px 11px 13px;backdrop-filter:blur(12px);display:flex;flex-direction:column;justify-content:space-between;gap:8px;overflow:hidden}
+.t-card.cyan{background:linear-gradient(145deg,rgba(8,36,50,.90) 0%,rgba(6,55,76,.56) 100%);border:1.5px solid rgba(34,211,238,.62)}
+.t-card.green{background:linear-gradient(145deg,rgba(7,40,23,.90) 0%,rgba(16,80,44,.56) 100%);border:1.5px solid rgba(74,222,128,.66)}
+.t-card.amber{background:linear-gradient(145deg,rgba(44,27,8,.90) 0%,rgba(80,48,10,.54) 100%);border:1.5px solid rgba(251,191,36,.65)}
+.t-card.purple{background:linear-gradient(145deg,rgba(30,16,48,.90) 0%,rgba(60,28,92,.56) 100%);border:1.5px solid rgba(192,132,252,.65)}
+.t-head{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.t-ico-wrap{display:flex;align-items:center;gap:7px;min-width:0}
+.t-ico{width:30px;height:30px;border-radius:9px;background:rgba(255,255,255,.08);display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.t-label{font-size:.75rem;font-weight:700;color:#f1f5f9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.t-badge{font-size:.62rem;font-weight:800;padding:2px 8px;border-radius:999px;background:rgba(16,185,129,.28);color:#6ee7b7;border:1px solid rgba(52,211,153,.55);white-space:nowrap;flex-shrink:0}
+.t-badge.warn{background:rgba(245,158,11,.30);color:#fde68a;border-color:rgba(251,191,36,.65)}
+.t-val{font-size:clamp(1.38rem,4.2vw,1.65rem);font-weight:800;color:#fff;letter-spacing:-.03em;line-height:1.1;display:flex;align-items:baseline;gap:4px}
+.t-val small{font-size:.82rem;font-weight:700;color:#cbd5e1;letter-spacing:0}
+.t-val.center{justify-content:center;margin-top:0}
+.gauge-wrap{display:flex;justify-content:center;align-items:center;margin:2px 0}
+.gauge-svg{width:100%;max-width:146px;height:106px;display:block;overflow:visible}
+#tempFill,#tempBulb{transition:all .45s ease}
+.t-sub{font-size:.69rem;color:#cbd5e1;font-weight:600;padding-top:6px;border-top:1px solid rgba(255,255,255,.10);display:flex;justify-content:space-between;align-items:center;gap:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dash-columns{display:grid;grid-template-columns:1fr;gap:14px}
+@media(min-width:860px){.dash-columns{grid-template-columns:1.08fr .92fr;align-items:stretch}.dash-columns .glass-panel{margin-bottom:0;display:flex;flex-direction:column;justify-content:space-between}}
+.glass-panel{background:linear-gradient(180deg,rgba(8,28,18,.88) 0%,rgba(4,16,10,.94) 100%);border:1.5px solid var(--border-glass);box-shadow:0 10px 28px rgba(0,0,0,.52);border-radius:var(--radius-xl);padding:16px;margin-bottom:14px}
+.panel-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px;flex-wrap:wrap}
+.panel-title{display:flex;align-items:center;gap:8px;font-size:.95rem;font-weight:800;color:#fff}
+.unlock-pill{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;background:rgba(16,185,129,.2);border:1px solid rgba(52,211,153,.6);color:#a7f3d0;font-size:.68rem;font-weight:800;white-space:nowrap}
+.unlock-pill.locked{background:rgba(239,68,68,.25);border-color:#f87171;color:#fecaca}
+.panel-desc{font-size:.73rem;color:#cbd5e1;line-height:1.42;margin-bottom:12px;opacity:.92}
+.live-cal-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:12px}
+.live-box{padding:11px 12px;border-radius:14px;background:rgba(3,18,12,.88);border:1.5px solid rgba(56,189,248,.55);text-align:center}
+.live-box.tds{border-color:rgba(74,222,128,.6)}
+.live-box-lbl{font-size:.66rem;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:#94a3b8;margin-bottom:3px}
+.live-box-val{font-size:1.45rem;font-weight:900;color:#fff;line-height:1.15}
+.live-box-sub{font-size:.69rem;font-weight:700;color:#6ee7b7;margin-top:2px}
+.ovr-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+@media(max-width:370px){.ovr-grid{grid-template-columns:1fr}}
+.ovr-pill{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:48px;padding:8px 11px;border-radius:14px;background:rgba(16,39,27,.88);border:1.2px solid rgba(148,163,184,.28);color:#f1f5f9;cursor:pointer;text-align:left;width:100%;transition:transform .12s ease,border-color .18s ease}
+.ovr-pill:active{transform:scale(.97)}
+.ovr-pill.wide{grid-column:1/-1}
+.ovr-left{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+.ovr-ico{width:28px;height:28px;border-radius:8px;background:rgba(255,255,255,.07);display:flex;align-items:center;justify-content:center;flex-shrink:0;font-size:.88rem}
+.ovr-txt-wrap{min-width:0;flex:1}
+.ovr-txt{display:block;font-size:.74rem;font-weight:700;color:#f8fafc;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ovr-sub{display:block;font-size:.62rem;color:#94a3b8;font-weight:600;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sw{width:36px;height:20px;border-radius:999px;background:rgba(71,85,105,.85);border:1px solid rgba(148,163,184,.4);padding:2px;display:flex;align-items:center;transition:.16s ease;flex-shrink:0}
+.knob{width:14px;height:14px;border-radius:50%;background:#f8fafc;transition:.16s ease}
+.ovr-pill.on{background:linear-gradient(90deg,rgba(6,78,59,.94) 0%,rgba(16,185,129,.42) 100%);border-color:#4ade80;box-shadow:0 0 14px rgba(34,197,94,.35)}
+.ovr-pill.on .sw{background:linear-gradient(90deg,#10b981,#22c55e);border-color:#bbf7d0}
+.ovr-pill.on .knob{transform:translateX(16px);background:#fff}
+.ovr-pill.locked{opacity:.45;cursor:not-allowed}
+.ovr-pill.stop-btn{background:linear-gradient(90deg,rgba(127,29,29,.90) 0%,rgba(185,28,28,.75) 100%);border:1.4px solid rgba(248,113,113,.78)}
+.ovr-pill.stop-btn .ovr-txt{color:#fecaca;font-weight:800}
+.ovr-pill.stop-btn .ovr-sub{color:#fca5a5}
+.sub-rules{margin-top:12px;padding-top:10px;border-top:1px solid rgba(52,211,153,.2);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px}
+.sub-chk{display:inline-flex;align-items:center;gap:6px;font-size:.73rem;color:#e2e8f0;font-weight:600;cursor:pointer;user-select:none}
+.sub-chk input{width:16px;height:16px;accent-color:#10b981}
+.view-btn{font-size:.7rem;font-weight:700;padding:5px 11px;border-radius:999px;background:rgba(15,45,30,.88);color:#d1fae5;border:1px solid rgba(52,211,153,.45);cursor:pointer}
+.legend-row{display:flex;flex-wrap:wrap;justify-content:center;gap:14px;margin:6px 0 8px 0;font-size:.73rem;font-weight:700;color:#e2e8f0}
+.leg-item{display:inline-flex;align-items:center;gap:6px}
+.leg-dot{width:9px;height:9px;border-radius:50%}
+.canvas-wrap{position:relative;width:100%;height:160px;background:rgba(3,14,9,.62);border-radius:14px;border:1px solid rgba(52,211,153,.24);overflow:hidden}
+canvas#trendCanvas{width:100%;height:100%;display:block}
+.axis-time{display:flex;justify-content:space-between;font-size:.68rem;color:#94a3b8;margin-top:6px;padding:0 6px;font-weight:600}
+.page-grid-2{display:grid;grid-template-columns:1fr;gap:14px}
+@media(min-width:860px){.page-grid-2{grid-template-columns:1fr 1fr;align-items:start}.page-grid-2 .glass-panel{margin-bottom:0}}
+.row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:10px}
+.row-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:10px}
+@media(max-width:380px){.row,.row-3{grid-template-columns:1fr}}
+.fg label{display:block;font-size:.71rem;font-weight:700;color:#a7f3d0;margin-bottom:4px}
+.fg input,.fg select{width:100%;min-height:42px;padding:9px 12px;border-radius:11px;border:1.2px solid rgba(52,211,153,.35);background:rgba(4,18,11,.88);color:#fff;font-size:.84rem;font-weight:600;outline:none;color-scheme:dark}
+.fg input:focus,.fg select:focus{border-color:#22c55e}
+.btn-neon{width:100%;min-height:44px;padding:11px 10px;border-radius:13px;border:1px solid #34d399;background:linear-gradient(90deg,#059669 0%,#10b981 100%);color:#fff;font-weight:800;font-size:.82rem;cursor:pointer;margin-top:6px;transition:transform .12s ease,opacity .15s ease}
+.btn-neon:active{transform:scale(.98)}
+.btn-neon:disabled{opacity:.55;cursor:not-allowed}
+.btn-dark{background:rgba(15,38,27,.92);border:1px solid rgba(52,211,153,.42)}
+.btn-red{background:linear-gradient(90deg,#b91c1c,#ef4444);border-color:#fca5a5}
+.btn-blue{background:linear-gradient(90deg,#1d4ed8,#3b82f6);border-color:#93c5fd}
+.btn-cyan{background:linear-gradient(90deg,#0284c7,#06b6d4);border-color:#67e8f9}
+.table-wrap{width:100%;overflow-x:auto;margin-top:12px;border-radius:12px;border:1px solid rgba(52,211,153,.2);background:rgba(3,14,9,.45)}
+table{width:100%;border-collapse:collapse;font-size:.74rem;color:#e2e8f0;min-width:300px}
+th,td{padding:8px 6px;text-align:left;border-bottom:1px solid rgba(52,211,153,.14);vertical-align:middle}
+th{color:#6ee7b7;font-size:.64rem;text-transform:uppercase;background:rgba(6,32,20,.7);white-space:nowrap}
+.code-link{color:#38bdf8;font-weight:800;cursor:pointer;padding:4px 7px;border-radius:8px;background:rgba(6,182,212,.16);border:1px solid rgba(56,189,248,.42);display:inline-flex;align-items:center;gap:3px;white-space:nowrap;font-size:.71rem}
+.del-btn{min-width:32px;height:32px;padding:0 8px;border-radius:8px;border:1px solid rgba(248,113,113,.4);background:rgba(127,29,29,.35);color:#fca5a5;cursor:pointer;font-weight:800;font-size:.72rem}
+.del-btn.arm{background:#b91c1c;border-color:#fecaca;color:#fff}
+.batch-inspector{display:none;margin-top:12px;padding:15px;border-radius:16px;background:linear-gradient(145deg,rgba(6,48,30,.92),rgba(4,22,14,.96));border:1.5px solid #4ade80}
+.bi-progress-wrap{margin:10px 0 12px 0;background:rgba(2,12,6,.75);border-radius:999px;height:10px;overflow:hidden;border:1px solid rgba(74,222,128,.35)}
+.bi-progress-bar{height:100%;background:linear-gradient(90deg,#06b6d4,#10b981,#4ade80);width:0%}
+.bi-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px dashed rgba(74,222,128,.22);font-size:.77rem}
+.bi-lbl{color:#a7f3d0;font-weight:600}
+.bi-val{color:#fff;font-weight:800;text-align:right}
+.shield-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 10px;border-radius:11px;background:rgba(3,18,12,.78);border:1px solid rgba(52,211,153,.24);margin-bottom:7px;font-size:.75rem}
+.unit-chip-list{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 10px 0}
+.unit-chip{padding:5px 10px;border-radius:999px;background:rgba(6,182,212,.14);border:1px solid rgba(56,189,248,.45);color:#bae6fd;font-size:.72rem;font-weight:800;cursor:pointer}
+.unit-chip.active{background:rgba(16,185,129,.3);border-color:#4ade80;color:#dcfce7}
+.page{display:none}
+.page.active{display:block}
+.bottom-nav{position:fixed;bottom:0;left:0;width:100%;height:calc(68px + var(--safe-bottom));padding-bottom:var(--safe-bottom);background:linear-gradient(180deg,rgba(6,28,16,.95) 0%,rgba(2,12,7,.99) 100%);backdrop-filter:blur(18px);border-top:1.5px solid rgba(52,211,153,.48);display:flex;justify-content:space-around;align-items:center;z-index:100}
+@media(min-width:768px){.bottom-nav{left:50%;transform:translateX(-50%);bottom:16px;width:520px;height:66px;padding-bottom:0;border-radius:999px;border:1.5px solid rgba(74,222,128,.55)}}
+.nav-tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;color:#94a3b8;font-size:.7rem;font-weight:700;cursor:pointer;height:100%;position:relative}
+.nav-tab svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:2}
+.nav-tab.active{color:#4ade80;font-weight:800}
+.nav-tab.active::before{content:'';position:absolute;top:0;width:44px;height:3px;background:#4ade80;border-radius:99px}
+#adminLoginOverlay,#cloudSetupOverlay{position:fixed;inset:0;background:rgba(2,12,6,.97);backdrop-filter:blur(14px);z-index:9999;display:none;align-items:center;justify-content:center;padding:16px;overflow-y:auto}
+#cloudSetupOverlay{z-index:10000}
+.login-card{background:linear-gradient(180deg,rgba(10,35,22,.97),rgba(4,17,10,.99));border:1.5px solid rgba(52,211,153,.58);border-radius:24px;padding:24px 20px;width:100%;max-width:400px;text-align:center;margin:auto}
+.dev-chip{display:inline-flex;align-items:center;gap:3px;padding:2px 8px;border-radius:6px;background:rgba(6,182,212,.2);border:1px solid rgba(56,189,248,.5);color:#7dd3fc;font-size:.66rem;font-weight:800;margin-left:5px;vertical-align:middle;cursor:pointer}
+.login-msg{min-height:18px;font-size:.74rem;font-weight:700;margin-top:8px;color:#fde68a}
+.subtle-link{background:none;border:none;color:#94a3b8;font-size:.72rem;font-weight:700;cursor:pointer;padding:6px 8px;text-decoration:underline;text-underline-offset:3px}
+.subtle-link:hover{color:#a7f3d0}
+</style>
+</head>
+<body>
+<div id="toastBox"></div>
+
+<!-- ALWAYS-ON ADMIN LOGIN SCREEN (Exact match to ESP32 Local — shown every app launch after one-time cloud setup) -->
+<div id="adminLoginOverlay">
+  <div class="login-card" style="max-width:365px;">
+    <div style="font-size:2.4rem;margin-bottom:6px;">🌱</div>
+    <h2 style="font-size:1.25rem;font-weight:800;color:#fff;margin-bottom:3px;">SmartHydro Pro</h2>
+    <p style="font-size:0.72rem;color:#6ee7b7;margin-bottom:10px;font-weight:700;letter-spacing:0.6px;">ESP32-S3 COMMERCIAL v11.1</p>
+    <div style="margin-bottom:16px;">
+      <span id="loginUnitBadge" class="dev-chip tnum" style="margin-left:0;font-size:.7rem;padding:3px 10px;" onclick="openCloudSetup(true)">☁️ HS_---</span>
+    </div>
+    <div class="fg" style="text-align:left;margin-bottom:12px;">
+      <label for="lUser">Admin Username</label>
+      <input type="text" id="lUser" placeholder="admin" autocomplete="username" onkeydown="if(event.key==='Enter')doAdminLogin()">
+    </div>
+    <div class="fg" style="text-align:left;margin-bottom:18px;">
+      <label for="lPass">Password</label>
+      <input type="password" id="lPass" placeholder="••••••••" autocomplete="current-password" onkeydown="if(event.key==='Enter')doAdminLogin()">
+    </div>
+    <button type="button" class="btn-neon" id="btnAdminUnlock" onclick="doAdminLogin()">Unlock Smart System</button>
+    <button type="button" class="btn-neon btn-cyan" id="btnAdminInstall" style="display:none;margin-top:8px;" onclick="triggerAndroidInstall()">📲 Install as Android App</button>
+    <div id="adminLoginMsg" class="login-msg"></div>
+    <div style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(52,211,153,.18);display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
+      <button type="button" class="subtle-link" onclick="openCloudSetup(true)">⚙️ Edit Cloud Setup</button>
+      <button type="button" class="subtle-link" onclick="startDemoMode()">👁️ Demo Mode</button>
+    </div>
+  </div>
+</div>
+
+<!-- ONE-TIME CLOUD SETUP OVERLAY (Shown ONLY once on first launch, or when user taps Edit Cloud Setup) -->
+<div id="cloudSetupOverlay">
+  <div class="login-card">
+    <div style="font-size:2.1rem;margin-bottom:4px;">☁️</div>
+    <h2 style="font-size:1.18rem;font-weight:800;color:#fff;margin-bottom:2px;">One-Time Cloud Setup</h2>
+    <p style="font-size:0.7rem;color:#6ee7b7;margin-bottom:14px;font-weight:700;letter-spacing:0.4px;">ISANG BESES LANG I-SAVE • ADMIN LOGIN NA ALWAYS PAGKATAPOS</p>
+
+    <div class="fg" style="text-align:left;margin-bottom:10px;">
+      <label for="cFbUrl">Firebase Realtime DB URL</label>
+      <input type="url" id="cFbUrl" placeholder="https://your-project-default-rtdb.firebaseio.com" autocomplete="url">
+    </div>
+    <div class="row" style="text-align:left;margin-bottom:10px;">
+      <div class="fg">
+        <label for="cDevId">Unit Device ID</label>
+        <input type="text" id="cDevId" placeholder="HS_FARM01" autocomplete="off">
+      </div>
+      <div class="fg" style="display:flex;align-items:flex-end;">
+        <button type="button" class="btn-neon btn-dark" style="margin:0;min-height:42px;font-size:.75rem;" onclick="discoverUnits('login')">🔍 Find Units</button>
+      </div>
+    </div>
+    <div id="loginUnitList" class="unit-chip-list" style="justify-content:center;"></div>
+
+    <details id="authDetails" style="text-align:left;margin-bottom:10px;padding:9px 11px;border-radius:12px;background:rgba(3,18,12,.72);border:1px solid rgba(52,211,153,.28);">
+      <summary style="cursor:pointer;font-size:.73rem;font-weight:800;color:#a7f3d0;">🔐 Firebase Auth (Optional — Blank = Open Bench Test)</summary>
+      <div style="margin-top:10px;">
+        <div class="fg" style="margin-bottom:8px;"><label for="cFbApiKey">Firebase Web API Key</label><input type="text" id="cFbApiKey" placeholder="AIzaSy..."></div>
+        <div class="row" style="margin-bottom:0;">
+          <div class="fg"><label for="cFbEmail">Auth Email</label><input type="email" id="cFbEmail" placeholder="client1@SmartHydro.com" autocomplete="username"></div>
+          <div class="fg"><label for="cFbPass">Auth Password</label><input type="password" id="cFbPass" placeholder="••••••••" autocomplete="current-password"></div>
+        </div>
+      </div>
+    </details>
+
+    <details id="adminSetupDetails" style="text-align:left;margin-bottom:12px;padding:9px 11px;border-radius:12px;background:rgba(3,18,12,.72);border:1px solid rgba(56,189,248,.32);">
+      <summary style="cursor:pointer;font-size:.73rem;font-weight:800;color:#7dd3fc;">👤 App Admin Login (Default: admin / admin123)</summary>
+      <div class="row" style="margin-top:10px;margin-bottom:0;">
+        <div class="fg"><label for="cAdmUser">Admin Username</label><input type="text" id="cAdmUser" placeholder="admin"></div>
+        <div class="fg"><label for="cAdmPass">Admin Password</label><input type="password" id="cAdmPass" placeholder="admin123"></div>
+      </div>
+    </details>
+
+    <button type="button" class="btn-neon" id="btnCloudConnect" onclick="saveOneTimeCloudSetup()">💾 Save One-Time Setup</button>
+    <button type="button" class="btn-neon btn-dark" id="btnCancelCloudSetup" style="display:none;margin-top:8px;" onclick="closeCloudSetup()">← Back to Admin Login</button>
+    <button type="button" class="btn-neon btn-dark" style="margin-top:8px;" onclick="startDemoMode()">👁️ Open Interactive Demo Mode</button>
+    <button type="button" class="btn-neon btn-cyan" id="btnLoginInstall" style="display:none;margin-top:8px;" onclick="triggerAndroidInstall()">📲 Install as Android App</button>
+    <div id="loginMsg" class="login-msg"></div>
+  </div>
+</div>
+
+<div class="wrap">
+  <header class="top-bar">
+    <div class="brand-row">
+      <div class="leaf-logo"><svg width="26" height="26" viewBox="0 0 24 24" fill="none"><path d="M17 3C11 3 5 7 5 15C5 18.5 7.5 21 11 21C19 21 21 13 21 5C21 3.89543 20.1046 3 19 3H17Z" fill="#22c55e" fill-opacity="0.35" stroke="#4ade80" stroke-width="2"/><path d="M5 19C8 15 12 12 18 8" stroke="#bbf7d0" stroke-width="2" stroke-linecap="round"/></svg></div>
+      <div class="brand-title">
+        <h1>SmartHydro S3 <button type="button" class="dev-chip tnum" id="hdrDevId" onclick="openCloudSetup(true)" title="Switch Unit / Cloud Connection">HS_--- ▾</button></h1>
+        <p><span id="hdrPhClock" class="tnum">Manila: --</span></p>
+      </div>
+    </div>
+    <div class="top-icons">
+      <button type="button" class="icon-btn install-ready" id="btnInstallTop" style="display:none;" onclick="triggerAndroidInstall()" title="Install Android App">📲</button>
+      <button type="button" class="icon-btn muted" id="btnMutePopups" onclick="toggleMutePopups()" title="Pop-up Notification Blocker"><span id="muteIcon" style="font-size:0.95rem;">🔕</span></button>
+      <button type="button" class="icon-btn" onclick="sendTestReport()" title="Send Telegram AI Report"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span class="notif-badge tnum" id="notifBadge">✓</span></button>
+      <button type="button" class="icon-btn" onclick="lockSession()" title="Lock Console (Admin Login)"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></button>
+      <div class="avatar-circle" onclick="switchTab('net')" title="Settings"><svg width="20" height="20" viewBox="0 0 24 24" fill="#022c22"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v3h20v-3c0-3.33-6.67-5-10-5z"/></svg></div>
+    </div>
+  </header>
+
+  <div class="pills-row">
+    <div class="conn-pill" onclick="openCloudSetup(true)"><span class="pulse-dot" id="connDot"></span><span id="connText" class="tnum">Connecting to Cloud...</span></div>
+    <div class="state-pill" onclick="switchTab('timers')"><span style="color:#fbbf24;">⚡</span><span id="statePill" class="tnum">AUTO AI READY</span><span style="opacity:0.8;">›</span></div>
+  </div>
+
+  <!-- NON-INTRUSIVE INLINE SILENT STATUS BAR (Replaces floating notification pop-ups) -->
+  <div class="silent-bar">
+    <div class="silent-bar-left"><span id="silentDot">🛡️</span><span id="silentMsg">Pop-up Notification Blocker Active — Zero Pop-ups</span></div>
+    <button type="button" class="shield-chip tnum" id="shieldChip" onclick="switchTab('net')">Blocked: 0</button>
+  </div>
+
+  <main id="page-dash" class="page active">
+    <div class="hero-banner" id="heroBanner" style="display:none;">
+      <div class="hero-left">
+        <div class="hero-text"><h2 id="heroTitle">Your Hydroponic System is Running Smoothly!</h2><p id="alertText">Optimal conditions for healthy growth.</p></div>
+      </div>
+    </div>
+
+    <div class="telemetry-grid">
+      <div class="t-card cyan">
+        <div class="t-head"><div class="t-ico-wrap"><div class="t-ico"><svg width="18" height="20" viewBox="0 0 24 26" fill="none"><path d="M12 2.2l6.2 6.5a8.8 8.8 0 1 1-12.4 0z" fill="#06b6d4" fill-opacity="0.45" stroke="#38bdf8" stroke-width="2"/></svg></div><span class="t-label">Acidity (pH)</span></div><span class="t-badge" id="tagPH">Optimal</span></div>
+        <div class="t-val tnum"><span id="valPH">0.00</span> <small>pH</small></div>
+        <div class="t-sub tnum"><span>Target: <b id="lblPH">5.5–6.5</b></span><span>3-Pt Cal</span></div>
+      </div>
+      <div class="t-card green">
+        <div class="t-head"><div class="t-ico-wrap"><div class="t-ico"><svg width="18" height="20" viewBox="0 0 24 26" fill="none"><path d="M9 3h6m-5 0v5.2L4.7 14.5A2 2 0 0 0 4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3a2 2 0 0 0-.7-1.5L14 8.2V3" fill="#22c55e" fill-opacity="0.38" stroke="#4ade80" stroke-width="2" stroke-linecap="round"/></svg></div><span class="t-label">Nutrient EC</span></div><span class="t-badge" id="tagEC">Optimal</span></div>
+        <div class="t-val tnum" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;"><span><span id="valEC">0.00</span> <small>EC</small></span><span style="font-size:0.76rem;font-weight:800;color:#86efac;background:rgba(16,185,129,0.22);border:1px solid rgba(74,222,128,0.48);padding:3px 8px;border-radius:999px;"><span id="valPPM">0</span> PPM</span></div>
+        <div class="t-sub tnum"><span>Target EC: <b id="lblEC">1.2–1.5 mS/cm</b></span></div>
+      </div>
+      <div class="t-card amber">
+        <div class="t-head"><div class="t-ico-wrap"><div class="t-ico"><svg width="18" height="20" viewBox="0 0 24 26" fill="none"><path d="M14 14.8V4a2.5 2.5 0 0 0-5 0v10.8a4.5 4.5 0 1 0 5 0z" fill="#f59e0b" fill-opacity="0.4" stroke="#fbbf24" stroke-width="2"/></svg></div><span class="t-label">Temperature</span></div><span class="t-badge" id="tagTemp">Good</span></div>
+        <div class="gauge-wrap"><svg class="gauge-svg" viewBox="0 0 120 106"><rect x="16" y="3" width="88" height="100" rx="22" fill="rgba(2,12,6,.58)" stroke="rgba(251,191,36,.35)" stroke-width="1.3"/><g fill="#cbd5e1" font-size="6.8" font-weight="700" text-anchor="end"><text x="42" y="14.5">50</text><text x="42" y="27.7">40</text><text x="42" y="40.9">30</text><text x="42" y="54.1">20</text><text x="42" y="67.3">10</text><text x="42" y="80.5">0</text></g><g stroke="#94a3b8" stroke-width="1"><line x1="45" y1="12" x2="52" y2="12"/><line x1="45" y1="25.2" x2="52" y2="25.2"/><line x1="45" y1="38.4" x2="52" y2="38.4"/><line x1="45" y1="51.6" x2="52" y2="51.6"/><line x1="45" y1="64.8" x2="52" y2="64.8"/><line x1="45" y1="78" x2="52" y2="78"/></g><g fill="#94a3b8" font-size="6.4" font-weight="700" text-anchor="start"><text x="78" y="14.5">122</text><text x="78" y="27.7">104</text><text x="78" y="40.9">86</text><text x="78" y="54.1">68</text><text x="78" y="67.3">50</text><text x="78" y="80.5">32</text></g><g stroke="#94a3b8" stroke-width="1"><line x1="68" y1="12" x2="75" y2="12"/><line x1="68" y1="25.2" x2="75" y2="25.2"/><line x1="68" y1="38.4" x2="75" y2="38.4"/><line x1="68" y1="51.6" x2="75" y2="51.6"/><line x1="68" y1="64.8" x2="75" y2="64.8"/><line x1="68" y1="78" x2="75" y2="78"/></g><rect x="55" y="10" width="10" height="75" rx="5" fill="rgba(15,23,42,.92)" stroke="rgba(255,255,255,.26)" stroke-width="1.2"/><rect id="tempFill" x="57" y="42" width="6" height="42" rx="3" fill="#22c55e"/><line id="tempMistLine" x1="51" y1="39.7" x2="69" y2="39.7" stroke="#fde047" stroke-width="1.4" stroke-dasharray="2 2"/><circle id="tempBulb" cx="60" cy="87" r="9.5" fill="#22c55e" stroke="rgba(255,255,255,.35)" stroke-width="1.5"/><circle cx="57" cy="84" r="2.3" fill="rgba(255,255,255,.55)"/><text x="36" y="96" fill="#fde68a" font-size="8" font-weight="800" text-anchor="middle">°C</text><text x="84" y="96" fill="#94a3b8" font-size="8" font-weight="800" text-anchor="middle">°F</text></svg></div>
+        <div class="t-val tnum center"><span id="valTemp">0.0</span> <small>°C</small></div>
+        <div class="t-sub tnum"><span>Fan: <b id="lblFanOn">29</b>°C→<b id="lblFanOff">27</b>°C</span></div>
+      </div>
+      <div class="t-card purple">
+        <div class="t-head"><div class="t-ico-wrap"><div class="t-ico"><svg width="18" height="20" viewBox="0 0 24 26" fill="none"><path d="M12 2.2l6.2 6.5a8.8 8.8 0 1 1-12.4 0z" fill="#a855f7" fill-opacity="0.42" stroke="#c084fc" stroke-width="2"/></svg></div><span class="t-label">Air Humidity</span></div><span class="t-badge" id="tagHum">Perfect</span></div>
+        <div class="gauge-wrap"><svg class="gauge-svg" viewBox="0 0 140 114"><circle cx="70" cy="59" r="54" fill="rgba(2,12,6,.58)" stroke="rgba(192,132,252,.38)" stroke-width="1.4"/><path d="M 34.1 79.8 A 41.5 41.5 0 1 1 105.9 79.8" fill="none" stroke="rgba(203,213,225,.42)" stroke-width="3.2" stroke-dasharray="1.4 3.5"/><path d="M 38.8 77.0 A 36 36 0 0 1 48.8 29.9" fill="none" stroke="#ef4444" stroke-width="6.2"/><path d="M 48.8 29.9 A 36 36 0 0 1 96.8 34.9" fill="none" stroke="#22c55e" stroke-width="6.2"/><path d="M 96.8 34.9 A 36 36 0 0 1 101.2 77.0" fill="none" stroke="#06b6d4" stroke-width="6.2"/><g fill="#e2e8f0" font-size="7.2" font-weight="800" text-anchor="middle"><text x="29" y="87">0</text><text x="27" y="38">25</text><text x="70" y="15">50</text><text x="113" y="38">75</text><text x="110" y="87">100</text></g><text x="48" y="61" fill="#fca5a5" font-size="5.6" font-weight="800" text-anchor="middle">DRY</text><text x="70" y="38" fill="#86efac" font-size="5.6" font-weight="800" text-anchor="middle">PERFECT</text><text x="92" y="61" fill="#67e8f9" font-size="5.6" font-weight="800" text-anchor="middle">HUMID</text><text x="70" y="81" fill="#94a3b8" font-size="6.1" font-weight="700" text-anchor="middle">HYGROMETER %</text><g id="humNeedle" transform="rotate(-120 70 59)"><polygon points="68.4,61 70,21 71.6,61" fill="#f8fafc"/><circle cx="70" cy="59" r="4.6" fill="#c084fc" stroke="#f8fafc" stroke-width="1.5"/></g></svg></div>
+        <div class="t-val tnum center"><span id="valHum">0</span> <small>% RH</small></div>
+        <div class="t-sub tnum"><span>Mist: <b id="lblMistOn">35</b>%→<b id="lblMistOff">55</b>%</span><span>AQI: <b id="valAqi">0</b>%</span></div>
+      </div>
+    </div>
+
+    <div class="dash-columns">
+      <div class="glass-panel">
+        <div>
+          <div class="panel-head"><div class="panel-title"><span style="color:#fbbf24;font-size:1.1rem;">⚡</span><span>Smart Override & Voice Speaker</span></div><div class="unlock-pill tnum" id="lockBadge">🔒 Unlocked</div></div>
+          <p class="panel-desc">Tap <b>Reservoir Irrigation Pump</b> to toggle ON/OFF remotely. Tap <b>Test EC → pH Now</b> to run isolated EC first, then pH after 3s.</p>
+          <div class="ovr-grid">
+            <button type="button" id="pResPump" class="ovr-pill wide" onclick="togglePump('respump')"><div class="ovr-left"><div class="ovr-ico">🌊</div><div class="ovr-txt-wrap"><span class="ovr-txt">Reservoir Irrigation Pump (Dilig)</span><span class="ovr-sub tnum" id="subResPump">AUTO: 30m ON / 10m OFF • Cont: 9:30 AM–3:30 PM</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button type="button" id="pValve" class="ovr-pill" onclick="togglePump('valve')"><div class="ovr-left"><div class="ovr-ico">🚰</div><div class="ovr-txt-wrap"><span class="ovr-txt">NO Valve Diverter</span><span class="ovr-sub tnum" id="subValve">MAIN OPEN • Next: 60m</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button type="button" id="pTestNow" class="ovr-pill" onclick="togglePump('testnow')"><div class="ovr-left"><div class="ovr-ico">🧪</div><div class="ovr-txt-wrap"><span class="ovr-txt">Test EC → pH Now</span><span class="ovr-sub tnum" id="subTestNow">EC (30s) → 3s → pH (30s)</span></div></div></button>
+            <button type="button" id="pNutA" class="ovr-pill" onclick="togglePump('nuta')"><div class="ovr-left"><div class="ovr-ico">💙</div><div class="ovr-txt-wrap"><span class="ovr-txt">Nutrient A</span><span class="ovr-sub" id="subNutA">Auto Mix → Nut B (3s)</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button type="button" id="pNutB" class="ovr-pill" onclick="togglePump('nutb')"><div class="ovr-left"><div class="ovr-ico">🌱</div><div class="ovr-txt-wrap"><span class="ovr-txt">Nutrient B</span><span class="ovr-sub" id="subNutB">Auto Mix → Nut A (3s)</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button type="button" id="pPhUp" class="ovr-pill" onclick="togglePump('phup')"><div class="ovr-left"><div class="ovr-ico">⬆️</div><div class="ovr-txt-wrap"><span class="ovr-txt">pH UP Dose</span><span class="ovr-sub" id="subPhUp">Alkaline Burst (3s)</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button type="button" id="pPhDown" class="ovr-pill" onclick="togglePump('phdown')"><div class="ovr-left"><div class="ovr-ico">⬇️</div><div class="ovr-txt-wrap"><span class="ovr-txt">pH DOWN Dose</span><span class="ovr-sub" id="subPhDn">Acidic Burst (3s)</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button type="button" id="pMixer" class="ovr-pill" onclick="togglePump('mixer')"><div class="ovr-left"><div class="ovr-ico">💦</div><div class="ovr-txt-wrap"><span class="ovr-txt">Water Mixer</span><span class="ovr-sub">Reservoir Circulation</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button type="button" id="pMist" class="ovr-pill" onclick="togglePump('mist')"><div class="ovr-left"><div class="ovr-ico">💨</div><div class="ovr-txt-wrap"><span class="ovr-txt">Misting Pump</span><span class="ovr-sub">Dry Humidity Control</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button type="button" id="pFan" class="ovr-pill" onclick="togglePump('fan')"><div class="ovr-left"><div class="ovr-ico">🪭</div><div class="ovr-txt-wrap"><span class="ovr-txt">Exhaust Fan</span><span class="ovr-sub">Temp & Air Exchange</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button type="button" class="ovr-pill stop-btn" onclick="togglePump('stop')"><div class="ovr-left"><div class="ovr-ico" style="background:rgba(239,68,68,0.28);">🛑</div><div class="ovr-txt-wrap"><span class="ovr-txt">Emergency Stop</span><span class="ovr-sub">Halt All Relays</span></div></div></button>
+            <button type="button" id="pVoiceMute" class="ovr-pill on" onclick="togglePump('voice')"><div class="ovr-left"><div class="ovr-ico" id="icoVoice">🔊</div><div class="ovr-txt-wrap"><span class="ovr-txt" id="txtVoice">Voice Alerts</span><span class="ovr-sub" id="subVoice">Human Voice Active</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button type="button" id="pTestVoice" class="ovr-pill" onclick="togglePump('testvoice')"><div class="ovr-left"><div class="ovr-ico">🎙️</div><div class="ovr-txt-wrap"><span class="ovr-txt">Test Speaker</span><span class="ovr-sub">Play Voice Sample</span></div></div></button>
+          </div>
+        </div>
+        <div class="sub-rules">
+          <label class="sub-chk"><input type="checkbox" id="chkAutoPH" checked onchange="updateSubAuto()"><span>Auto AI pH</span></label>
+          <label class="sub-chk"><input type="checkbox" id="chkAutoEC" checked onchange="updateSubAuto()"><span>Auto AI Nutrient</span></label>
+          <label class="sub-chk" style="color:#fde68a;"><input type="checkbox" id="chkSimMode" onchange="toggleSimMode()"><span>🧪 Test Sim Mode</span></label>
+        </div>
+      </div>
+
+      <div class="glass-panel">
+        <div>
+          <div class="panel-head"><div class="panel-title"><span style="color:#38bdf8;">📊</span><span>Live Telemetry Trend</span></div><button type="button" class="view-btn tnum" id="uptimeText" onclick="switchTab('timers')">Calibrate & Timers →</button></div>
+          <div class="legend-row">
+            <div class="leg-item"><span class="leg-dot" style="background:#38bdf8;"></span>pH</div>
+            <div class="leg-item"><span class="leg-dot" style="background:#4ade80;"></span>EC</div>
+            <div class="leg-item"><span class="leg-dot" style="background:#f59e0b;"></span>Temp</div>
+            <div class="leg-item"><span class="leg-dot" style="background:#a855f7;"></span>Humidity</div>
+          </div>
+          <div class="canvas-wrap"><canvas id="trendCanvas"></canvas></div>
+        </div>
+        <div class="axis-time tnum"><span>History Window</span><span id="hwBadges">ADS1 • ADS2 • LCD • RTC</span><span>Now</span></div>
+      </div>
+    </div>
+  </main>
+
+  <section id="page-timers" class="page">
+    <div class="page-grid-2">
+      <div class="glass-panel">
+        <div class="panel-head"><div class="panel-title">🔬 Live Probe Monitor & Calibration</div><span class="t-badge">CLOUD LIVE</span></div>
+        <p class="panel-desc">Tingnan ang eksaktong live reading mula sa ESP32. I-type ang <b>Desired Result</b> (mula sa Bluelab meter o buffer solution) at i-tap ang Match button.</p>
+        <div class="live-cal-grid">
+          <div class="live-box">
+            <div class="live-box-lbl">LIVE pH PROBE</div>
+            <div class="live-box-val tnum"><span id="calLivePH">0.00</span> <small style="font-size:.75rem;color:#38bdf8;">pH</small></div>
+            <div class="live-box-sub tnum" id="calLivePhOff">Offset: 0.00</div>
+          </div>
+          <div class="live-box tds">
+            <div class="live-box-lbl">LIVE EC / TDS PROBE</div>
+            <div class="live-box-val tnum"><span id="calLiveEC">0.00</span> <small style="font-size:.75rem;color:#4ade80;">EC</small></div>
+            <div class="live-box-sub tnum"><span id="calLivePPM">0</span> PPM (700)</div>
+          </div>
+        </div>
+        <div style="margin:6px 0 8px 0;font-size:0.76rem;font-weight:800;color:#38bdf8;">🎯 Editable Desired Result</div>
+        <div class="row">
+          <div class="fg"><label>Desired pH Result</label><input type="number" step="0.01" id="inDesPH" value="6.00"></div>
+          <div class="fg" style="display:flex;align-items:flex-end;"><button type="button" class="btn-neon btn-cyan" style="margin:0;" onclick="matchPH()">🎯 Match Live pH</button></div>
+        </div>
+        <div class="row">
+          <div class="fg"><label>Desired TDS Result (PPM x700)</label><input type="number" step="1" id="inDesPPM" value="987"></div>
+          <div class="fg" style="display:flex;align-items:flex-end;"><button type="button" class="btn-neon" style="margin:0;" onclick="matchTDS()">🎯 Match Live TDS</button></div>
+        </div>
+        <div style="margin:12px 0 8px 0;padding-top:10px;border-top:1px solid rgba(52,211,153,0.22);font-size:0.76rem;font-weight:800;color:#a7f3d0;">🧪 3-Point pH Buffer Calibration (4.01 / 6.86 / 9.18)</div>
+        <div class="row-3">
+          <div class="fg"><label>🔴 Acid</label><input type="number" step="0.01" id="inCalPhRef2" value="4.01"></div>
+          <div class="fg"><label>🟢 Neutral</label><input type="number" step="0.01" id="inCalPhRef1" value="6.86"></div>
+          <div class="fg"><label>🔵 Alkaline</label><input type="number" step="0.01" id="inCalPhRef3" value="9.18"></div>
+        </div>
+        <div class="row-3" style="margin-bottom:12px;">
+          <button type="button" class="btn-neon btn-red" style="margin:0;" onclick="calibrate('ph401')">Cal 4.01</button>
+          <button type="button" class="btn-neon" style="margin:0;" onclick="calibrate('ph686')">Cal 6.86</button>
+          <button type="button" class="btn-neon btn-blue" style="margin:0;" onclick="calibrate('ph918')">Cal 9.18</button>
+        </div>
+        <div style="margin:10px 0 8px 0;padding-top:10px;border-top:1px solid rgba(52,211,153,0.22);font-size:0.76rem;font-weight:800;color:#fde68a;">🌡️ SEN0244 Factor & 0-5V Analog Transmitter Scale</div>
+        <div class="row">
+          <div class="fg"><label>EC Ref (mS/cm)</label><input type="number" step="0.01" id="inEcRef" value="1.41"></div>
+          <div class="fg"><label>EC K-Value Factor</label><input type="number" step="0.001" id="inCalEcK" value="1.000"></div>
+        </div>
+        <div class="row">
+          <div class="fg"><label>Water Temp Comp (°C)</label><input type="number" step="0.5" id="inWaterTemp" value="25.0"></div>
+          <div class="fg"><label>Analog Max V (2.5=10k Div)</label><input type="number" step="0.05" id="inSensMaxV" value="2.50"></div>
+        </div>
+        <div class="row">
+          <div class="fg"><label>Temp Min (°C)</label><input type="number" step="0.5" id="inCalTempMin" value="-40.0"></div>
+          <div class="fg"><label>Temp Max (°C)</label><input type="number" step="0.5" id="inCalTempMax" value="80.0"></div>
+        </div>
+        <button type="button" class="btn-neon btn-dark" onclick="saveManualCalibration()">💾 Save Calibration & Analog Scale</button>
+      </div>
+
+      <div>
+        <div class="glass-panel" style="margin-bottom:14px;">
+          <div class="panel-head"><div class="panel-title">🌊 Reservoir Irrigation Pump Schedule</div><span class="t-badge tnum" id="resSchedBadge">AUTO</span></div>
+          <div class="row"><div class="fg"><label>Cycle ON (min)</label><input type="number" id="inResOnMin" value="30"></div><div class="fg"><label>Cycle OFF (min)</label><input type="number" id="inResOffMin" value="10"></div></div>
+          <div class="row"><div class="fg"><label>Continuous Start</label><input type="time" id="inResStart" value="09:30"></div><div class="fg"><label>Continuous End</label><input type="time" id="inResEnd" value="15:30"></div></div>
+          <button type="button" class="btn-neon" onclick="saveConfig()">💾 Save Reservoir Schedule & Timers</button>
+        </div>
+
+        <div class="glass-panel" style="margin-bottom:14px;">
+          <div class="panel-head"><div class="panel-title">🚰 Hourly NO Valve Diverter & Seq Test</div><span class="t-badge tnum" id="valveSchedBadge">60m</span></div>
+          <div class="row"><div class="fg"><label>Auto Test Interval (min)</label><input type="number" id="inValveInt" value="60"></div><div class="fg"><label>Valve Pre-Test Delay (sec)</label><input type="number" id="inValveDel" value="8"></div></div>
+          <div class="row"><div class="fg"><label>EC / pH Sampling (sec each)</label><input type="number" id="inValveTst" value="30"></div><div class="fg"><label>Max Dose Cycles (each)</label><input type="number" id="inMaxCycles" value="5"></div></div>
+          <button type="button" class="btn-neon" onclick="saveConfig()">💾 Save Valve Test Schedule</button>
+        </div>
+
+        <div class="glass-panel" style="margin-bottom:14px;">
+          <div class="panel-head"><div class="panel-title">⏱️ Dosing & Climate Timers</div></div>
+          <div class="row"><div class="fg"><label>Sensor Read (sec)</label><input type="number" id="inSensSec"></div><div class="fg"><label>Nut A/B Dose (sec)</label><input type="number" id="inDose"></div></div>
+          <div class="row"><div class="fg"><label>pH UP (sec, 0=OFF)</label><input type="number" id="inPhUpDose"></div><div class="fg"><label>pH DOWN (sec, 0=OFF)</label><input type="number" id="inPhDnDose"></div></div>
+          <div class="row"><div class="fg"><label>Mixing (sec, 240=4m)</label><input type="number" id="inMix"></div><div class="fg"><label>Manual Lockout (min)</label><input type="number" id="inWait"></div></div>
+          <div class="row"><div class="fg"><label>Mist Spray (sec)</label><input type="number" id="inMistSec"></div><div class="fg"><label>Mist Cooldown (sec)</label><input type="number" id="inMistCool"></div></div>
+          <div class="row"><div class="fg"><label>Fan Override (sec)</label><input type="number" id="inFanSec"></div><div class="fg"><label>Telegram Interval (min)</label><input type="number" id="inTgInt"></div></div>
+        </div>
+
+        <div class="glass-panel">
+          <div class="panel-head"><div class="panel-title">🎯 AI Target Thresholds & Telegram</div></div>
+          <div class="row"><div class="fg"><label>EC Min (mS/cm)</label><input type="number" step="0.1" id="inEcMin"></div><div class="fg"><label>EC Max (mS/cm)</label><input type="number" step="0.1" id="inEcMax"></div></div>
+          <div class="row"><div class="fg"><label>pH Min</label><input type="number" step="0.1" id="inPhMin"></div><div class="fg"><label>pH Max</label><input type="number" step="0.1" id="inPhMax"></div></div>
+          <div class="row"><div class="fg"><label>Fan ON Temp (°C)</label><input type="number" step="0.5" id="inFanOn" value="29.0"></div><div class="fg"><label>Fan OFF Temp (°C)</label><input type="number" step="0.5" id="inFanOff" value="27.0"></div></div>
+          <div class="row"><div class="fg"><label>Mist ON — Dry (% RH)</label><input type="number" step="1" id="inMistOn" value="35"></div><div class="fg"><label>Mist OFF — Perfect (% RH)</label><input type="number" step="1" id="inMistOff" value="55"></div></div>
+          <div class="fg" style="margin-bottom:10px;"><label>Telegram Chat ID</label><input type="text" id="inTgChat"></div>
+          <div class="fg" style="margin-bottom:10px;"><label>Telegram Bot Token (Blank = keep current)</label><input type="text" id="inTgToken" placeholder="Blank = keep current"></div>
+          <button type="button" class="btn-neon" onclick="saveConfig()">💾 Save All Timers & Thresholds to ESP32</button>
+          <button type="button" class="btn-neon btn-dark" onclick="sendTestReport()">📨 Send Telegram AI Report Now</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="page-crop" class="page">
+    <div class="glass-panel">
+      <div class="panel-head"><div class="panel-title">🌱 Log New Seed Sowing Batch</div><span class="t-badge">14d Box • 30–35d Harvest</span></div>
+      <div class="row"><div class="fg"><label>Batch Code</label><input type="text" id="bCode" placeholder="OLM-W1"></div><div class="fg"><label>Crop Variety</label><input type="text" id="bCrop" placeholder="Olmetie Lettuce"></div></div>
+      <div class="row"><div class="fg"><label>Date Sown (Manila)</label><input type="date" id="bDate"></div><div class="fg"><label>Time Sown (Manila)</label><input type="time" id="bTime"></div></div>
+      <div class="row"><div class="fg"><label>Quantity (Seedlings)</label><input type="number" id="bQty" placeholder="120"></div><div class="fg" style="display:flex;align-items:flex-end;"><button type="button" class="btn-neon" style="margin:0;" onclick="addBatch()">+ Save Seed Batch</button></div></div>
+
+      <div id="batchInspector" class="batch-inspector">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><div style="font-size:0.9rem;font-weight:800;color:#4ade80;" id="biTitle">🔍 BATCH DETAILS</div><button type="button" onclick="document.getElementById('batchInspector').style.display='none'" style="background:none;border:none;color:#cbd5e1;font-size:0.82rem;font-weight:700;cursor:pointer;">✕ Close</button></div>
+        <div class="bi-progress-wrap"><div class="bi-progress-bar" id="biProgBar"></div></div>
+        <div class="bi-row"><span class="bi-lbl">Batch Code & Crop:</span><span class="bi-val" id="biCrop">--</span></div>
+        <div class="bi-row"><span class="bi-lbl">Quantity Sown:</span><span class="bi-val tnum" id="biQty">--</span></div>
+        <div class="bi-row"><span class="bi-lbl">🌱 Date & Time Sown:</span><span class="bi-val tnum" id="biSown">--</span></div>
+        <div class="bi-row"><span class="bi-lbl">📦 Transplant (Day 14):</span><span class="bi-val tnum" style="color:#38bdf8;" id="biTrans">--</span></div>
+        <div class="bi-row"><span class="bi-lbl">🥬 Harvest Start (Day 30):</span><span class="bi-val tnum" style="color:#4ade80;" id="biHarv30">--</span></div>
+        <div class="bi-row"><span class="bi-lbl">🏆 Full Harvest (Day 35):</span><span class="bi-val tnum" style="color:#fde68a;" id="biHarv35">--</span></div>
+        <div class="bi-row"><span class="bi-lbl">⏳ Current Stage:</span><span class="bi-val" id="biStatus">--</span></div>
+      </div>
+
+      <div class="table-wrap">
+        <table id="batchTable">
+          <thead><tr><th>Batch Code</th><th>Crop</th><th>Qty</th><th>Stage (30–35d)</th><th style="text-align:right;">Action</th></tr></thead>
+          <tbody id="batchTbody"><tr><td colspan="5" style="text-align:center;padding:18px;color:#94a3b8;">No active crop batches logged yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="page-net" class="page">
+    <div class="page-grid-2">
+      <div>
+        <!-- POP-UP & NOTIFICATION BLOCKER + ANDROID PWA INSTALL PANEL -->
+        <div class="glass-panel" style="margin-bottom:14px;">
+          <div class="panel-head"><div class="panel-title">🛡️ Pop-up Blocker & Android App</div><span class="t-badge tnum" id="shieldStatusBadge">SHIELD ON</span></div>
+          <p class="panel-desc">Awtomatikong hinaharang ang lahat ng nakakaabala na browser/Android pop-up notifications, <code>alert()</code>/<code>confirm()</code> dialogs, at floating banners.</p>
+          <div class="shield-row"><span>🔕 Browser & Android Push Notifications</span><span class="t-badge">BLOCKED</span></div>
+          <div class="shield-row"><span>🚫 Native alert() / confirm() / prompt()</span><span class="t-badge">BLOCKED</span></div>
+          <div class="shield-row"><span>🪟 Unsolicited Pop-up Windows</span><span class="t-badge">BLOCKED</span></div>
+          <div class="shield-row">
+            <span>💬 Floating Toast Pop-ups</span>
+            <label class="sub-chk" style="margin:0;"><input type="checkbox" id="chkBlockPopups" checked onchange="setPopupBlockFromCheckbox()"><span id="lblToastBlock">BLOCKED</span></label>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:.73rem;color:#94a3b8;margin:8px 2px 10px 2px;">
+            <span>Blocked attempts this session:</span>
+            <b id="lblBlockedCount" class="tnum" style="color:#4ade80;">0 blocked</b>
+          </div>
+          <div class="row" style="margin-bottom:0;">
+            <button type="button" class="btn-neon btn-dark" style="margin:0;" onclick="testPopupBlocker()">🧪 Test Blocker</button>
+            <button type="button" class="btn-neon btn-cyan" id="btnSettingsInstall" style="margin:0;" onclick="triggerAndroidInstall()">📲 Install Android</button>
+          </div>
+          <div id="pwaInstallNote" style="font-size:.7rem;color:#94a3b8;margin-top:8px;line-height:1.35;"></div>
+        </div>
+
+        <div class="glass-panel" style="margin-bottom:14px;">
+          <div class="panel-head"><div class="panel-title">☁️ Cloud Connection & Multi-Unit</div><span class="t-badge tnum" id="cloudModeBadge">CLOUD</span></div>
+          <p class="panel-desc">Active Firebase Path: <code id="lblFbPath" style="color:#7dd3fc;">/SmartHydro/devices/HS_---</code></p>
+          <div id="settingsUnitList" class="unit-chip-list"></div>
+          <div class="row" style="margin-bottom:0;">
+            <button type="button" class="btn-neon btn-dark" style="margin:0;" onclick="discoverUnits('settings')">🔍 Discover Units</button>
+            <button type="button" class="btn-neon" style="margin:0;" onclick="openCloudSetup(true)">⚙️ Edit Cloud Setup</button>
+          </div>
+        </div>
+
+        <div class="glass-panel">
+          <div class="panel-head"><div class="panel-title">🔐 Unit Device ID, Admin & AP Hotspot</div></div>
+          <div class="fg" style="margin-bottom:10px;"><label>Unique Unit Device ID (Commercial Multi-Client)</label><input type="text" id="inDevId" placeholder="HS_FARM01"></div>
+          <div class="row"><div class="fg"><label>Admin Username</label><input type="text" id="inWebUser"></div><div class="fg"><label>New Admin Password</label><input type="password" id="inWebPass" placeholder="Blank = keep current"></div></div>
+          <div class="row"><div class="fg"><label>Hotspot AP SSID</label><input type="text" id="inApSsid"></div><div class="fg"><label>New AP Password (8+ chars)</label><input type="password" id="inApPass" placeholder="Blank = keep current"></div></div>
+          <button type="button" class="btn-neon" onclick="saveAdminAp()">🔐 Update Device ID, Admin & AP</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="glass-panel" style="margin-bottom:14px;">
+          <div class="panel-head"><div class="panel-title">🕒 System Clock & DS3231 RTC (Manila)</div><span class="t-badge warn tnum" id="rtcStatBadge">CHECKING</span></div>
+          <div id="rtcStatBox" class="tnum" style="padding:9px 11px;border-radius:11px;background:rgba(3,18,12,.85);border:1px solid rgba(52,211,153,.3);font-size:.76rem;color:#cbd5e1;margin-bottom:10px;font-weight:700;">🕒 Manila (UTC+8): --</div>
+          <p class="panel-desc">Kapag online ang ESP32, awtomatikong naka-sync ang <b>DS3231 RTC (0x68)</b> sa Manila NTP time (UTC+8) at tuloy-tuloy pa rin kahit offline o brownout.</p>
+        </div>
+
+        <div class="glass-panel" style="margin-bottom:14px;">
+          <div class="panel-head"><div class="panel-title">🌐 Connect to Farm WiFi Router</div><span class="t-badge warn tnum" id="wifiStatBadge">CHECKING</span></div>
+          <div id="wifiStatBox" class="tnum" style="padding:9px 11px;border-radius:11px;background:rgba(3,18,12,.85);border:1px solid rgba(52,211,153,.3);font-size:.75rem;color:#cbd5e1;margin-bottom:10px;font-weight:700;">📡 Router Status: Waiting for cloud status...</div>
+          <div class="row"><div class="fg"><label>Router WiFi SSID</label><input type="text" id="inSsid"></div><div class="fg"><label>Router Password</label><input type="password" id="inPass" placeholder="Enter WiFi password"></div></div>
+          <button type="button" class="btn-neon" onclick="saveWifi()">🔗 Save & Switch Farm Router Remotely</button>
+        </div>
+
+        <div class="glass-panel">
+          <div class="panel-head"><div class="panel-title">📡 Direct Local ESP32 Tools (Same WiFi)</div><span class="t-badge tnum" id="lanIpBadge">LAN</span></div>
+          <p class="panel-desc">Para sa <b>Offline Voice MP3 Uploader</b>, <b>OTA Firmware (.bin) Update</b>, at <b>WiFi Scan</b>, buksan direkta ang local IP ng ESP32 kapag nasa parehong WiFi ka:</p>
+          <div class="fg" style="margin-bottom:10px;">
+            <label for="inLocalIp">ESP32 Local IP Address (Auto-filled from Cloud)</label>
+            <input type="text" id="inLocalIp" placeholder="192.168.1.100 or 192.168.4.1" value="192.168.4.1">
+          </div>
+          <div class="row" style="margin-bottom:0;">
+            <button type="button" class="btn-neon btn-dark" style="margin:0;" onclick="openLocalEsp('/')">🎙️ Local MP3 & Full UI</button>
+            <button type="button" class="btn-neon btn-dark" style="margin:0;" onclick="openLocalEsp('/update')">📦 Local OTA Uploader</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer style="text-align:center;margin-top:16px;padding:12px 8px 4px 8px;border-top:1px solid rgba(52,211,153,.2);font-size:.72rem;color:#94a3b8;font-weight:600;">
+    Engineered by <span style="color:#4ade80;font-weight:800;">JERICK CORTAVISTA</span> • SmartHydro Pro S3 Cloud PWA
+  </footer>
+</div>
+
+<nav class="bottom-nav">
+  <div class="nav-tab active" id="nav-dash" onclick="switchTab('dash')"><svg viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z"/></svg><span>Dashboard</span></div>
+  <div class="nav-tab" id="nav-timers" onclick="switchTab('timers')"><svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span>Trends & AI</span></div>
+  <div class="nav-tab" id="nav-crop" onclick="switchTab('crop')"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg><span>Calendar</span></div>
+  <div class="nav-tab" id="nav-net" onclick="switchTab('net')"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>Settings</span></div>
+</nav>
+<script>
+/* SmartHydro Pro v11.1 S3 — Online Cloud PWA Controller (GitHub Pages + Android Installable)
+ * Exact 1:1 protocol match with SmartHydro_v11_1_S3_DS3231_RTC.ino syncWithCloud()
+ * Includes 5-Layer Pop-up & Notification Blocker (Active by Default)
+ */
+const PPM_MULT = 700;
+const STORE_KEY = 'sh_s3_cloud_cfg_v1';
+const UNITS_KEY = 'sh_s3_units_v1';
+const ADMIN_KEY = 'sh_s3_admin_v1';
+const SESSION_UNLOCK_KEY = 'sh_s3_unlocked';
+
+// Default ON: Block floating pop-up toasts & alert banners unless user explicitly disables blocker
+let blockPopups = localStorage.getItem('hs_block_popups') !== '0';
+let firstLoad = true;
+let fetchBusy = false;
+let activeTab = 'dash';
+let cachedBatches = [];
+let histPH = [], histEC = [], histTemp = [], histHum = [];
+let tapSeq = 0;
+let statusReqId = 0;
+let pollTimer = null;
+let lastLocked = false;
+let armedDelId = null;
+let armedDelTimer = null;
+let deferredInstallPrompt = null;
+
+// Connection & Auth state
+let demoMode = false;
+let cloudCfg = loadCloudCfg();
+let adminCreds = loadAdminCreds();
+let idToken = '';
+let refreshToken = '';
+let tokenExpiryMs = 0;
+let savedUnits = loadSavedUnits();
+let lastUptime = null;
+let lastUptimeChangedAt = 0;
+let pendingCmdInFlight = false;
+let cmdQueue = [];
+let cmdFlushing = false;
+let lastKnownStaIp = '';
+
+// Demo simulation state (mirrors real ESP32 status.json schema 1:1)
+let demoState = null;
+let demoTick = 0;
+
+/* ===================== STORAGE & ADMIN HASH HELPERS ===================== */
+function fallbackHash(str) {
+  let h1 = 0xdeadbeef ^ str.length, h2 = 0x41c6ce57 ^ str.length;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 'fb_' + (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+}
+
+async function hashAdminPass(pass) {
+  const salted = 'SH_S3_V11::' + String(pass || '');
+  try {
+    if (window.crypto && window.crypto.subtle) {
+      const buf = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(salted));
+      return 'sha_' + Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch (_) {}
+  return fallbackHash(salted);
+}
+
+function loadAdminCreds() {
+  try {
+    const raw = localStorage.getItem(ADMIN_KEY);
+    if (raw) {
+      const o = JSON.parse(raw);
+      if (o && typeof o.user === 'string' && o.user.length > 0 && typeof o.passHash === 'string' && o.passHash.length > 5) {
+        return { user: o.user, passHash: o.passHash, isCustom: true };
+      }
+    }
+  } catch (_) {}
+  // Matches ESP32 default credentials (webUser = "admin", webPass = "admin123")
+  return { user: 'admin', passHash: '', isCustom: false };
+}
+
+async function setAdminCreds(user, plainPass) {
+  const cleanUser = String(user || '').trim() || adminCreds.user || 'admin';
+  const next = { user: cleanUser, passHash: adminCreds.passHash, isCustom: true };
+  if (plainPass && plainPass.length > 0) {
+    next.passHash = await hashAdminPass(plainPass);
+  } else if (!next.passHash) {
+    next.passHash = await hashAdminPass('admin123');
+  }
+  adminCreds = next;
+  try { localStorage.setItem(ADMIN_KEY, JSON.stringify({ user: next.user, passHash: next.passHash })); } catch (_) {}
+}
+
+async function verifyAdminCreds(user, pass) {
+  const u = String(user || '').trim();
+  const p = String(pass || '');
+  if (!u || !p) return false;
+  if (u !== adminCreds.user) return false;
+  if (!adminCreds.passHash) {
+    return p === 'admin123';
+  }
+  const h = await hashAdminPass(p);
+  if (h === adminCreds.passHash) return true;
+  // Support fallback hash match if protocol switched between file:// and https://
+  if (adminCreds.passHash.startsWith('fb_')) {
+    return fallbackHash('SH_S3_V11::' + p) === adminCreds.passHash;
+  }
+  return false;
+}
+
+function isCloudConfigured() {
+  return !!(cloudCfg && cloudCfg.fbUrl && cloudCfg.devId && cloudCfg.devId.length >= 3);
+}
+
+function loadCloudCfg() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) {
+      const o = JSON.parse(raw);
+      return {
+        fbUrl: String(o.fbUrl || '').trim(),
+        devId: String(o.devId || '').trim(),
+        apiKey: String(o.apiKey || '').trim(),
+        email: String(o.email || '').trim(),
+        pass: String(o.pass || '')
+      };
+    }
+  } catch (_) {}
+  return { fbUrl: '', devId: '', apiKey: '', email: '', pass: '' };
+}
+
+function saveCloudCfg() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(cloudCfg)); } catch (_) {}
+}
+
+function loadSavedUnits() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(UNITS_KEY) || '[]');
+    return Array.isArray(arr) ? arr.filter((x) => typeof x === 'string' && x.length >= 3) : [];
+  } catch (_) { return []; }
+}
+
+function rememberUnit(id) {
+  const clean = String(id || '').trim();
+  if (clean.length < 3) return;
+  if (!savedUnits.includes(clean)) {
+    savedUnits.unshift(clean);
+    if (savedUnits.length > 16) savedUnits.pop();
+    try { localStorage.setItem(UNITS_KEY, JSON.stringify(savedUnits)); } catch (_) {}
+  }
+  renderUnitChips();
+}
+
+function cleanFbUrl(url) {
+  let u = String(url || '').trim();
+  while (u.endsWith('/')) u = u.slice(0, -1);
+  return u;
+}
+
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+/* ===================== 5-LAYER POP-UP NOTIFICATION BLOCKER ===================== */
+function updateBlockedCounterUI() {
+  const cnt = Number(window.__SH_BLOCKED_COUNT__ || 0);
+  const chip = document.getElementById('shieldChip');
+  const lbl = document.getElementById('lblBlockedCount');
+  if (chip) {
+    chip.innerText = blockPopups ? `Blocked: ${cnt}` : `Toasts ON (${cnt})`;
+    chip.className = blockPopups ? 'shield-chip tnum' : 'shield-chip off tnum';
+  }
+  if (lbl) lbl.innerText = `${cnt} blocked`;
+}
+
+window.addEventListener('sh:popup-blocked', () => {
+  updateBlockedCounterUI();
+});
+
+function syncMuteUI() {
+  const b = document.getElementById('btnMutePopups');
+  const i = document.getElementById('muteIcon');
+  const box = document.getElementById('toastBox');
+  const chk = document.getElementById('chkBlockPopups');
+  const lbl = document.getElementById('lblToastBlock');
+  const badge = document.getElementById('shieldStatusBadge');
+  if (b) b.classList.toggle('muted', blockPopups);
+  if (i) i.innerText = blockPopups ? '🔕' : '🔔';
+  if (box) {
+    box.classList.toggle('allow', !blockPopups);
+    if (blockPopups) box.innerHTML = '';
+  }
+  if (chk) chk.checked = blockPopups;
+  if (lbl) lbl.innerText = blockPopups ? 'BLOCKED' : 'ALLOWED';
+  if (badge) {
+    badge.innerText = blockPopups ? 'SHIELD ON' : 'TOASTS ON';
+    badge.className = blockPopups ? 't-badge tnum' : 't-badge warn tnum';
+  }
+  updateBlockedCounterUI();
+}
+
+function setSilentStatus(msg, tone = 'ok') {
+  const el = document.getElementById('silentMsg');
+  const dot = document.getElementById('silentDot');
+  if (el) {
+    el.innerText = msg;
+    el.style.color = tone === 'err' ? '#fca5a5' : (tone === 'warn' ? '#fde68a' : '#a7f3d0');
+  }
+  if (dot) dot.innerText = tone === 'err' ? '⚠️' : (tone === 'warn' ? '⏳' : '🛡️');
+}
+
+function toggleMutePopups() {
+  blockPopups = !blockPopups;
+  localStorage.setItem('hs_block_popups', blockPopups ? '1' : '0');
+  syncMuteUI();
+  setSilentStatus(blockPopups ? 'Pop-up Blocker ON — lahat ng floating pop-ups naka-block' : 'Pop-up Toasts enabled (Browser/Android push notifications stay blocked)');
+}
+
+function setPopupBlockFromCheckbox() {
+  const chk = document.getElementById('chkBlockPopups');
+  blockPopups = chk ? !!chk.checked : true;
+  localStorage.setItem('hs_block_popups', blockPopups ? '1' : '0');
+  syncMuteUI();
+  setSilentStatus(blockPopups ? 'Pop-up Blocker ON — Zero pop-up notifications' : 'Floating toasts enabled (System push notifications still blocked)');
+}
+
+function showToast(msg, type = 'ok', isUser = true) {
+  // Always reflect calmly in the non-intrusive inline status strip
+  setSilentStatus(msg, type);
+  if (!isUser || blockPopups) {
+    if (window.__shNoteBlocked) window.__shNoteBlocked('toast: ' + msg);
+    return;
+  }
+  const box = document.getElementById('toastBox');
+  if (!box) return;
+  box.innerHTML = '';
+  const el = document.createElement('div');
+  el.className = 'toast' + (type === 'warn' ? ' warn' : (type === 'err' ? ' err' : ''));
+  el.innerText = msg;
+  box.appendChild(el);
+  setTimeout(() => el.remove(), 2400);
+}
+
+function testPopupBlocker() {
+  const before = Number(window.__SH_BLOCKED_COUNT__ || 0);
+  try { window.alert('Blocked Test Alert'); } catch (_) {}
+  try { window.confirm('Blocked Test Confirm'); } catch (_) {}
+  try { if (window.Notification) window.Notification.requestPermission(); } catch (_) {}
+  try { window.open('https://example.com/popup-test'); } catch (_) {}
+  if (blockPopups) showToast('Blocked Test Toast', 'warn', true);
+  const blockedNow = Number(window.__SH_BLOCKED_COUNT__ || 0) - before;
+  setSilentStatus(`Blocker verified! ${blockedNow} pop-up/notification attempts silently blocked.`, 'ok');
+  updateBlockedCounterUI();
+}
+
+/* ===================== ANDROID PWA INSTALL & SERVICE WORKER ===================== */
+function isRunningStandalone() {
+  return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+}
+
+function updatePwaInstallUI() {
+  const topBtn = document.getElementById('btnInstallTop');
+  const loginBtn = document.getElementById('btnLoginInstall');
+  const adminBtn = document.getElementById('btnAdminInstall');
+  const setBtnEl = document.getElementById('btnSettingsInstall');
+  const note = document.getElementById('pwaInstallNote');
+
+  if (isRunningStandalone()) {
+    if (topBtn) topBtn.style.display = 'none';
+    if (loginBtn) loginBtn.style.display = 'none';
+    if (adminBtn) adminBtn.style.display = 'none';
+    if (setBtnEl) { setBtnEl.innerText = '✅ Installed on Android'; setBtnEl.disabled = true; }
+    if (note) note.innerText = '✅ Running in Android Standalone App Mode (fullscreen, no browser bar).';
+    return;
+  }
+
+  if (deferredInstallPrompt) {
+    if (topBtn) topBtn.style.display = 'flex';
+    if (loginBtn) loginBtn.style.display = 'block';
+    if (adminBtn) adminBtn.style.display = 'block';
+    if (setBtnEl) { setBtnEl.innerText = '📲 Install Android App'; setBtnEl.disabled = false; }
+    if (note) note.innerText = '📲 Handa nang i-install! Pindutin ang "Install Android App" para mailagay sa Home Screen.';
+  } else {
+    if (topBtn) topBtn.style.display = 'none';
+    if (loginBtn) loginBtn.style.display = 'none';
+    if (adminBtn) adminBtn.style.display = 'none';
+    if (setBtnEl) { setBtnEl.innerText = '📲 Install Guide'; setBtnEl.disabled = false; }
+    if (note) note.innerText = 'Sa Android Chrome: buksan sa HTTPS GitHub Pages link → pindutin ang ⋮ Menu → "Install app" o "Add to Home screen".';
+  }
+}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  // Prevent Chrome's unsolicited automatic pop-up infobar; expose quiet user-controlled Install button instead
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  updatePwaInstallUI();
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  updatePwaInstallUI();
+  setSilentStatus('✅ SmartHydro S3 installed on your Android Home Screen!', 'ok');
+});
+
+async function triggerAndroidInstall() {
+  if (deferredInstallPrompt) {
+    try {
+      deferredInstallPrompt.prompt();
+      const res = await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+      updatePwaInstallUI();
+      if (res && res.outcome === 'accepted') {
+        setSilentStatus('📲 Installing SmartHydro S3 Android App...', 'ok');
+      }
+    } catch (_) {}
+  } else {
+    setSilentStatus('Sa Android Chrome: Tap ⋮ (top-right) → "Install app" / "Add to Home screen".', 'warn');
+  }
+}
+
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  });
+}
+
+/* ===================== MANILA CLOCK & DATE HELPERS ===================== */
+function getManilaNowStr() {
+  const ph = new Date(Date.now() + 28800000);
+  const Y = ph.getUTCFullYear();
+  const M = String(ph.getUTCMonth() + 1).padStart(2, '0');
+  const D = String(ph.getUTCDate()).padStart(2, '0');
+  let h = ph.getUTCHours();
+  const min = String(ph.getUTCMinutes()).padStart(2, '0');
+  const ap = h >= 12 ? 'PM' : 'AM';
+  h = h % 12; if (h === 0) h = 12;
+  return `${Y}-${M}-${D} ${String(h).padStart(2, '0')}:${min} ${ap}`;
+}
+
+(function initManilaDefaults() {
+  const ph = new Date(Date.now() + 28800000);
+  const dStr = `${ph.getUTCFullYear()}-${String(ph.getUTCMonth() + 1).padStart(2, '0')}-${String(ph.getUTCDate()).padStart(2, '0')}`;
+  const tStr = `${String(ph.getUTCHours()).padStart(2, '0')}:${String(ph.getUTCMinutes()).padStart(2, '0')}`;
+  const d = document.getElementById('bDate'), t = document.getElementById('bTime');
+  if (d && !d.value) d.value = dStr;
+  if (t && !t.value) t.value = tStr;
+})();
+
+function fmtFullDate(u, wt) {
+  const d = new Date(u * 1000);
+  const o = { year: 'numeric', month: 'short', day: '2-digit', timeZone: 'Asia/Manila' };
+  if (wt) { o.hour = '2-digit'; o.minute = '2-digit'; o.hour12 = true; }
+  try { return d.toLocaleString('en-US', o); }
+  catch (_) { delete o.timeZone; return d.toLocaleString('en-US', o); }
+}
+
+function fmtUptime(s) {
+  const sec = Math.max(0, Number(s) || 0);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+  return h > 0 ? `Uptime ${h}h ${m}m →` : `Uptime ${m}m ${sec % 60}s →`;
+}
+
+/* ===================== FIREBASE REST AUTH & DB ENGINE ===================== */
+function hasAuthCredentials() {
+  return cloudCfg.apiKey.length >= 20 && cloudCfg.email.length >= 5 && cloudCfg.pass.length >= 6;
+}
+
+async function fetchWithTimeout(url, opts = {}, timeoutMs = 6000) {
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...opts, cache: 'no-store', signal: ctrl.signal });
+  } finally {
+    clearTimeout(tid);
+  }
+}
+
+async function ensureFirebaseAuth(forceRefresh = false) {
+  if (!hasAuthCredentials()) {
+    idToken = '';
+    return true;
+  }
+  const now = Date.now();
+  if (!forceRefresh && idToken.length > 50 && now < tokenExpiryMs) return true;
+
+  // Try silent token refresh first if we have a refreshToken
+  if (refreshToken.length > 20) {
+    try {
+      const r = await fetchWithTimeout(
+        `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(cloudCfg.apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(refreshToken)}`
+        },
+        7000
+      );
+      if (r.ok) {
+        const j = await r.json();
+        if (j && j.id_token) {
+          idToken = j.id_token;
+          refreshToken = j.refresh_token || refreshToken;
+          tokenExpiryMs = Date.now() + (Math.max(300, Number(j.expires_in || 3600) - 300) * 1000);
+          return true;
+        }
+      }
+    } catch (_) {}
+  }
+
+  // Full sign-in with Email + Password (identical to ESP32 ensureFirebaseAuth())
+  const r = await fetchWithTimeout(
+    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(cloudCfg.apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: cloudCfg.email, password: cloudCfg.pass, returnSecureToken: true })
+    },
+    8000
+  );
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.idToken) {
+    const errMsg = (j && j.error && j.error.message) ? j.error.message : `HTTP ${r.status}`;
+    idToken = '';
+    throw new Error('Firebase Auth Failed: ' + errMsg);
+  }
+  idToken = j.idToken;
+  refreshToken = j.refreshToken || '';
+  tokenExpiryMs = Date.now() + (Math.max(300, Number(j.expiresIn || 3600) - 300) * 1000);
+  return true;
+}
+
+async function fbRequest(relPath, method = 'GET', bodyObj = null, timeoutMs = 6000) {
+  const base = cleanFbUrl(cloudCfg.fbUrl);
+  if (!base || (!base.startsWith('https://') && !base.startsWith('http://'))) {
+    throw new Error('Invalid Firebase URL');
+  }
+  await ensureFirebaseAuth(false);
+
+  const runOnce = async () => {
+    const sep = relPath.includes('?') ? '&' : '?';
+    const authQ = idToken.length > 50 ? `${sep}auth=${encodeURIComponent(idToken)}` : '';
+    const opts = { method };
+    if (bodyObj !== null) {
+      opts.headers = { 'Content-Type': 'application/json' };
+      opts.body = JSON.stringify(bodyObj);
+    }
+    return fetchWithTimeout(`${base}${relPath}${authQ}`, opts, timeoutMs);
+  };
+
+  let res = await runOnce();
+  if (res.status === 401 && hasAuthCredentials()) {
+    await ensureFirebaseAuth(true);
+    res = await runOnce();
+  }
+  if (!res.ok) {
+    throw new Error(`Firebase HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+function sendCloudCmd(payload, label) {
+  if (demoMode) {
+    applyDemoCmd(payload, label);
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve, reject) => {
+    cmdQueue.push({ payload, label, resolve, reject });
+    flushCmdQueue();
+  });
+}
+
+async function flushCmdQueue() {
+  if (cmdFlushing || !cmdQueue.length) return;
+  cmdFlushing = true;
+  while (cmdQueue.length) {
+    const item = cmdQueue.shift();
+    try {
+      pendingCmdInFlight = true;
+      setSilentStatus(`⏳ Sending to ESP32: ${item.label}...`, 'warn');
+      // If sending another togglePump while one is still queued on Firebase, wait briefly for ESP32 to consume it
+      if (item.payload.togglePump) {
+        for (let waitTry = 0; waitTry < 4; waitTry++) {
+          const cur = await fbRequest(`/SmartHydro/devices/${encodeURIComponent(cloudCfg.devId)}/cmd.json`, 'GET', null, 3500).catch(() => null);
+          if (!cur || !cur.togglePump) break;
+          await new Promise((r) => setTimeout(r, 900));
+        }
+      }
+      await fbRequest(`/SmartHydro/devices/${encodeURIComponent(cloudCfg.devId)}/cmd.json`, 'PATCH', item.payload, 6000);
+      showToast(`☁️ Queued to ESP32: ${item.label} (~1–5s sync)`, 'ok', true);
+      item.resolve(true);
+      // Watch for ESP32 consumption quickly
+      setTimeout(() => fetchStatus(true), 1800);
+    } catch (err) {
+      showToast(`⚠️ Cloud Send Error: ${err.message}`, 'err', true);
+      item.reject(err);
+    } finally {
+      pendingCmdInFlight = false;
+    }
+  }
+  cmdFlushing = false;
+}
+
+/* ===================== ONE-TIME CLOUD SETUP & ALWAYS ADMIN LOGIN ===================== */
+function fillLoginInputs() {
+  const u = document.getElementById('cFbUrl');
+  const d = document.getElementById('cDevId');
+  const k = document.getElementById('cFbApiKey');
+  const e = document.getElementById('cFbEmail');
+  const p = document.getElementById('cFbPass');
+  const au = document.getElementById('cAdmUser');
+  const ap = document.getElementById('cAdmPass');
+  if (u) u.value = cloudCfg.fbUrl || '';
+  if (d) d.value = cloudCfg.devId || '';
+  if (k) k.value = cloudCfg.apiKey || '';
+  if (e) e.value = cloudCfg.email || '';
+  if (p) p.value = cloudCfg.pass || '';
+  if (au) au.value = adminCreds.user || 'admin';
+  if (ap) ap.value = '';
+  if (cloudCfg.apiKey) {
+    const det = document.getElementById('authDetails');
+    if (det) det.open = true;
+  }
+  const backBtn = document.getElementById('btnCancelCloudSetup');
+  if (backBtn) backBtn.style.display = isCloudConfigured() ? 'block' : 'none';
+  renderUnitChips();
+}
+
+function showAdminLogin(infoMsg = '') {
+  const cloudOv = document.getElementById('cloudSetupOverlay');
+  const adminOv = document.getElementById('adminLoginOverlay');
+  const badge = document.getElementById('loginUnitBadge');
+  const lu = document.getElementById('lUser');
+  const lp = document.getElementById('lPass');
+  const msg = document.getElementById('adminLoginMsg');
+  if (cloudOv) cloudOv.style.display = 'none';
+  if (badge) badge.innerText = '☁️ ' + (cloudCfg.devId || 'HS_---');
+  if (lu && !lu.value.trim()) lu.value = adminCreds.user || 'admin';
+  if (lp) lp.value = '';
+  if (msg) {
+    msg.style.color = infoMsg.startsWith('✅') ? '#6ee7b7' : '#fde68a';
+    msg.innerText = infoMsg;
+  }
+  if (adminOv) adminOv.style.display = 'flex';
+  updatePwaInstallUI();
+}
+
+function openCloudSetup(allowBack = true) {
+  fillLoginInputs();
+  const backBtn = document.getElementById('btnCancelCloudSetup');
+  if (backBtn) backBtn.style.display = (allowBack && isCloudConfigured()) ? 'block' : 'none';
+  document.getElementById('loginMsg').innerText = demoMode
+    ? 'Demo Mode active — ilagay ang Firebase URL at Unit ID para i-save nang one-time.'
+    : '';
+  document.getElementById('cloudSetupOverlay').style.display = 'flex';
+}
+
+function closeCloudSetup() {
+  document.getElementById('cloudSetupOverlay').style.display = 'none';
+  if (isCloudConfigured() && sessionStorage.getItem(SESSION_UNLOCK_KEY) !== '1' && !demoMode) {
+    showAdminLogin('');
+  }
+}
+
+function lockSession() {
+  sessionStorage.removeItem(SESSION_UNLOCK_KEY);
+  demoMode = false;
+  if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+  if (isCloudConfigured()) {
+    showAdminLogin('🔒 Console locked — enter Admin login to unlock.');
+  } else {
+    openCloudSetup(false);
+  }
+}
+
+async function doAdminLogin() {
+  const lu = document.getElementById('lUser');
+  const lp = document.getElementById('lPass');
+  const msg = document.getElementById('adminLoginMsg');
+  const btn = document.getElementById('btnAdminUnlock');
+  const user = (lu ? lu.value : '').trim();
+  const pass = lp ? lp.value : '';
+
+  if (!user || !pass) {
+    if (msg) { msg.style.color = '#fde68a'; msg.innerText = '⚠️ Enter Admin Username & Password.'; }
+    return;
+  }
+
+  btn.disabled = true;
+  try {
+    const ok = await verifyAdminCreds(user, pass);
+    if (!ok) {
+      if (msg) { msg.style.color = '#fca5a5'; msg.innerText = '❌ Incorrect Admin Username or Password.'; }
+      if (lp) { lp.value = ''; lp.focus(); }
+      return;
+    }
+
+    sessionStorage.setItem(SESSION_UNLOCK_KEY, '1');
+    demoMode = false;
+    document.getElementById('adminLoginOverlay').style.display = 'none';
+    document.getElementById('cloudSetupOverlay').style.display = 'none';
+    if (msg) msg.innerText = '';
+    if (lp) lp.value = '';
+    firstLoad = true;
+    lastUptime = null;
+    histPH = []; histEC = []; histTemp = []; histHum = [];
+    setSilentStatus(`🔓 Welcome back, ${user}! Syncing ${cloudCfg.devId}...`, 'ok');
+    fetchStatus(true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderUnitChips() {
+  const buildChips = (containerId, isLogin) => {
+    const box = document.getElementById(containerId);
+    if (!box) return;
+    if (!savedUnits.length) { box.innerHTML = ''; return; }
+    box.innerHTML = savedUnits.map((u) => {
+      const act = (!demoMode && u === cloudCfg.devId) ? ' active' : '';
+      return `<button type="button" class="unit-chip tnum${act}" onclick="selectUnit('${escHtml(u)}',${isLogin ? 'true' : 'false'})">${escHtml(u)}</button>`;
+    }).join('');
+  };
+  buildChips('loginUnitList', true);
+  buildChips('settingsUnitList', false);
+}
+
+function selectUnit(devId, fromLogin) {
+  const clean = String(devId || '').trim();
+  if (!clean) return;
+  const inp = document.getElementById('cDevId');
+  if (inp) inp.value = clean;
+  if (!fromLogin && cloudCfg.fbUrl) {
+    demoMode = false;
+    cloudCfg.devId = clean;
+    saveCloudCfg();
+    lastUptime = null;
+    firstLoad = true;
+    histPH = []; histEC = []; histTemp = []; histHum = [];
+    renderUnitChips();
+    setSilentStatus(`🔄 Switched unit to ${clean}`, 'ok');
+    fetchStatus(true);
+  }
+}
+
+async function discoverUnits(where) {
+  const msgEl = document.getElementById('loginMsg');
+  const fbInput = document.getElementById('cFbUrl');
+  const url = cleanFbUrl(where === 'login' && fbInput ? fbInput.value : cloudCfg.fbUrl);
+  if (!url || !url.startsWith('http')) {
+    if (msgEl && where === 'login') msgEl.innerText = '⚠️ Ilagay muna ang Firebase Realtime DB URL.';
+    else setSilentStatus('⚠️ Configure Firebase URL first.', 'warn');
+    return;
+  }
+  if (where === 'login') {
+    cloudCfg.fbUrl = url;
+    cloudCfg.apiKey = (document.getElementById('cFbApiKey').value || '').trim();
+    cloudCfg.email = (document.getElementById('cFbEmail').value || '').trim();
+    cloudCfg.pass = document.getElementById('cFbPass').value || '';
+  }
+  if (msgEl && where === 'login') msgEl.innerText = '🔍 Searching /SmartHydro/devices...';
+  setSilentStatus('🔍 Discovering SmartHydro units on Firebase...', 'warn');
+  try {
+    const data = await fbRequest('/SmartHydro/devices.json?shallow=true', 'GET', null, 7000);
+    const ids = (data && typeof data === 'object') ? Object.keys(data).filter((k) => k && k.length >= 2) : [];
+    if (!ids.length) {
+      if (msgEl && where === 'login') msgEl.innerText = 'ℹ️ Walang nakitang unit sa /SmartHydro/devices (o naka-restrict ang rules). I-type lang ang Unit Device ID.';
+      setSilentStatus('No units discovered — enter Device ID manually.', 'warn');
+      return;
+    }
+    ids.forEach((id) => rememberUnit(id));
+    if (where === 'login' && !document.getElementById('cDevId').value.trim()) {
+      document.getElementById('cDevId').value = ids[0];
+    }
+    if (msgEl && where === 'login') msgEl.innerText = `✅ Found ${ids.length} unit(s): tap a chip above then Save!`;
+    setSilentStatus(`✅ Discovered ${ids.length} unit(s) on Firebase.`, 'ok');
+  } catch (err) {
+    if (msgEl && where === 'login') msgEl.innerText = `⚠️ Discovery failed (${err.message}). Pwede mo pa ring i-type direkta ang Device ID.`;
+    setSilentStatus(`⚠️ Unit discovery failed: ${err.message}`, 'warn');
+  }
+}
+
+async function saveOneTimeCloudSetup() {
+  const msgEl = document.getElementById('loginMsg');
+  const btn = document.getElementById('btnCloudConnect');
+  const fbUrl = cleanFbUrl(document.getElementById('cFbUrl').value);
+  const devId = (document.getElementById('cDevId').value || '').trim();
+  const apiKey = (document.getElementById('cFbApiKey').value || '').trim();
+  const email = (document.getElementById('cFbEmail').value || '').trim();
+  const pass = document.getElementById('cFbPass').value || '';
+  const admU = (document.getElementById('cAdmUser').value || '').trim();
+  const admP = document.getElementById('cAdmPass').value || '';
+
+  if (!fbUrl || (!fbUrl.startsWith('https://') && !fbUrl.startsWith('http://'))) {
+    msgEl.innerText = '⚠️ Ilagay ang valid Firebase URL (https://...firebaseio.com).';
+    return;
+  }
+  if (devId.length < 3) {
+    msgEl.innerText = '⚠️ Ilagay ang Unit Device ID (hal. HS_FARM01 — makikita sa top-left ng ESP32 local UI).';
+    return;
+  }
+
+  cloudCfg = { fbUrl, devId, apiKey, email, pass };
+  idToken = '';
+  refreshToken = '';
+  tokenExpiryMs = 0;
+  demoMode = false;
+
+  btn.disabled = true;
+  msgEl.innerText = '⏳ Verifying Firebase connection & saving setup...';
+  try {
+    await ensureFirebaseAuth(true);
+    const st = await fbRequest(`/SmartHydro/devices/${encodeURIComponent(devId)}/status.json`, 'GET', null, 8000);
+    saveCloudCfg();
+    rememberUnit(devId);
+    // Sync admin username from ESP32 if user left custom Admin fields untouched
+    const finalAdmUser = admU || (st && st.webUser ? String(st.webUser).trim() : '') || adminCreds.user || 'admin';
+    if (admU || admP || (st && st.webUser && !adminCreds.isCustom)) {
+      await setAdminCreds(finalAdmUser, admP);
+    }
+    msgEl.innerText = '';
+    document.getElementById('cloudSetupOverlay').style.display = 'none';
+
+    // If user already unlocked this session (editing from Settings), stay unlocked & refresh live data;
+    // otherwise go straight to Admin Login so they see the permanent entry screen immediately!
+    if (sessionStorage.getItem(SESSION_UNLOCK_KEY) === '1') {
+      firstLoad = true;
+      lastUptime = null;
+      histPH = []; histEC = []; histTemp = []; histHum = [];
+      if (st && typeof st === 'object') renderStatusData(st, true);
+      setSilentStatus(`✅ Cloud setup updated & saved for ${devId}`, 'ok');
+      scheduleNextPoll();
+    } else {
+      const lu = document.getElementById('lUser');
+      if (lu) lu.value = adminCreds.user || 'admin';
+      showAdminLogin('✅ One-Time Cloud Setup saved! Mag-login gamit ang Admin account.');
+    }
+  } catch (err) {
+    msgEl.innerText = `❌ ${err.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* ===================== INTERACTIVE DEMO MODE (1:1 ESP32 SIMULATOR) ===================== */
+function createInitialDemoState() {
+  const nowSec = Math.floor(Date.now() / 1000);
+  return {
+    deviceId: 'HS_DEMO01',
+    ph: 6.08, ec: 1.38, temp: 26.8, hum: 58.0, aqi: 92,
+    simMode: true, adsOk: true, ads2Ok: true, lcdOk: true, dhtOk: true,
+    rtcOk: true, rtcBatLow: false, clockOk: true, unixTime: nowSec,
+    phTime: getManilaNowStr(), clockSrc: 'NTP + DS3231',
+    calPhRef1: 6.86, calPhRef2: 4.01, calPhRef3: 9.18, calPhOff: 0.00,
+    calEcRef: 1.41, calEcK: 1.000, waterTemp: 25.0, sensMaxV: 2.50,
+    calTempMin: -40.0, calTempMax: 80.0,
+    resOnMin: 30, resOffMin: 10, resStart: '09:30', resEnd: '15:30',
+    resForceOff: false, resStatus: 'AUTO CYCLE ON',
+    valveIntMin: 60, valveDelSec: 8, valveTstSec: 30, maxCycles: 5, nextTestMin: 42, valveCycle: 0,
+    autoMode: true, enAutoPH: true, enAutoEC: true, enVoice: true,
+    locked: false, remSec: 0,
+    stateText: 'DEMO CLOUD LIVE', alert: 'Optimal conditions for healthy growth.',
+    uptime: 3600,
+    ecMin: 1.2, ecMax: 1.5, phMin: 5.5, phMax: 6.5,
+    sensSec: 3, dose: 3, phUpDose: 3, phDnDose: 3, mix: 240, wait: 15,
+    mistSec: 15, mistCool: 120, fanSec: 120, tgIntMin: 60,
+    tFanOn: 29.0, tFanOff: 27.0, hMistOn: 35, hMistOff: 55,
+    tgChat: '', tgToken: '', fbUrl: 'https://demo.firebaseio.com', fbApiKey: '', fbEmail: '',
+    webUser: 'admin', apSSID: 'SmartHydro_Pro', savedSSID: 'FarmWiFi_2.4G', staIP: '192.168.1.88',
+    pumps: { mist: false, mixer: false, nuta: false, nutb: false, phup: false, phdown: false, fan: false, respump: true, valve: false },
+    batches: [
+      { id: 0, code: 'OLM-W1', crop: 'Olmetie Lettuce', qty: 120, sown: nowSec - (12 * 86400) },
+      { id: 1, code: 'ROM-W2', crop: 'Romaine Lettuce', qty: 80, sown: nowSec - (31 * 86400) }
+    ]
+  };
+}
+
+function startDemoMode() {
+  demoMode = true;
+  demoState = createInitialDemoState();
+  demoTick = 0;
+  firstLoad = true;
+  lastUptime = null;
+  histPH = []; histEC = []; histTemp = []; histHum = [];
+  document.getElementById('cloudSetupOverlay').style.display = 'none';
+  document.getElementById('adminLoginOverlay').style.display = 'none';
+  renderStatusData(demoState, true);
+  setSilentStatus('👁️ Interactive Demo Mode — exact ESP32 local functions & Pop-up Shield active', 'ok');
+  scheduleNextPoll();
+}
+
+function applyDemoCmd(payload, label) {
+  if (!demoState) demoState = createInitialDemoState();
+  if (payload.enAutoPH !== undefined) demoState.enAutoPH = !!payload.enAutoPH;
+  if (payload.enAutoEC !== undefined) demoState.enAutoEC = !!payload.enAutoEC;
+  if (payload.simMode !== undefined) demoState.simMode = !!payload.simMode;
+  if (payload.togglePump) {
+    const n = payload.togglePump;
+    if (n === 'stop') {
+      Object.keys(demoState.pumps).forEach((k) => { demoState.pumps[k] = false; });
+      demoState.resForceOff = true; demoState.resStatus = 'STOPPED';
+    } else if (n === 'voice') {
+      demoState.enVoice = !demoState.enVoice;
+    } else if (n === 'respump') {
+      demoState.pumps.respump = !demoState.pumps.respump;
+      demoState.resForceOff = !demoState.pumps.respump;
+      demoState.resStatus = demoState.pumps.respump ? 'MANUAL ON' : 'MANUAL OFF';
+    } else if (n === 'testnow') {
+      demoState.stateText = 'TESTING EC -> PH';
+    } else if (n === 'testvoice') {
+      demoState.stateText = 'VOICE SAMPLE';
+    } else if (demoState.pumps[n] !== undefined) {
+      demoState.pumps[n] = !demoState.pumps[n];
+    }
+  }
+  if (payload.saveSettings) {
+    ['ecMin','ecMax','phMin','phMax','sensSec','dose','phUpDose','phDnDose','mix','wait','mistSec','mistCool','fanSec','tgIntMin','tFanOn','tFanOff','hMistOn','hMistOff','valveIntMin','valveDelSec','valveTstSec','maxCycles','resOnMin','resOffMin','resStart','resEnd','tgChat'].forEach((k) => {
+      if (payload[k] !== undefined && payload[k] !== '') demoState[k] = payload[k];
+    });
+  }
+  if (payload.saveCal) {
+    demoState.calPhRef1 = payload.phRef1; demoState.calPhRef2 = payload.phRef2; demoState.calPhRef3 = payload.phRef3;
+    demoState.calEcRef = payload.ecRef; demoState.calEcK = payload.ecK; demoState.waterTemp = payload.waterTemp;
+    demoState.sensMaxV = payload.sensMaxV; demoState.calTempMin = payload.tMin0V; demoState.calTempMax = payload.tMax5V;
+  }
+  if (payload.calAction === 'phmatch' && payload.val) {
+    demoState.calPhOff = Number((payload.val - demoState.ph).toFixed(2));
+    demoState.ph = Number(payload.val);
+  }
+  if (payload.calAction === 'tdsmatch' && payload.ppm) {
+    demoState.ec = Number((payload.ppm / PPM_MULT).toFixed(2));
+  }
+  if (payload.addBatch) {
+    const usedIds = new Set(demoState.batches.map((b) => b.id));
+    let nid = 0; while (usedIds.has(nid) && nid < 10) nid++;
+    if (nid < 10) demoState.batches.push({ id: nid, code: payload.code, crop: payload.crop, qty: payload.qty, sown: payload.time });
+  }
+  if (payload.delBatch !== undefined) {
+    demoState.batches = demoState.batches.filter((b) => b.id !== payload.delBatch);
+  }
+  if (payload.saveAdmin) {
+    if (payload.devId) demoState.deviceId = payload.devId;
+    if (payload.u) demoState.webUser = payload.u;
+    if (payload.as) demoState.apSSID = payload.as;
+  }
+  if (payload.saveWifi && payload.ssid) {
+    demoState.savedSSID = payload.ssid;
+  }
+  showToast(`✓ Demo Applied: ${label}`, 'ok', true);
+  renderStatusData(demoState, true);
+}
+
+/* ===================== UI NAVIGATION, GAUGES & CHART ===================== */
+function switchTab(id) {
+  activeTab = id;
+  document.querySelectorAll('.page').forEach((p) => p.classList.remove('active'));
+  document.querySelectorAll('.nav-tab').forEach((n) => n.classList.remove('active'));
+  const pg = document.getElementById('page-' + id);
+  const nv = document.getElementById('nav-' + id);
+  if (pg) pg.classList.add('active');
+  if (nv) nv.classList.add('active');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (id === 'dash') setTimeout(drawChart, 50);
+  if (id === 'net') updatePwaInstallUI();
+}
+
+function setBtn(id, on, lk) {
+  const e = document.getElementById(id);
+  if (!e) return;
+  e.classList.toggle('on', on);
+  e.classList.toggle('locked', lk && !on);
+}
+
+function updateClimateGauges(temp, hum, tFanOn, tFanOff) {
+  const fill = document.getElementById('tempFill'), bulb = document.getElementById('tempBulb'), mistLn = document.getElementById('tempMistLine');
+  if (fill && bulb) {
+    const tC = Math.max(0, Math.min(50, Number(temp) || 0)), barH = 6 + (tC / 50) * 66, barY = 84 - barH;
+    const tOn = Number(tFanOn !== undefined ? tFanOn : 29), tOff = Number(tFanOff !== undefined ? tFanOff : 27);
+    fill.setAttribute('y', barY.toFixed(1)); fill.setAttribute('height', barH.toFixed(1));
+    const col = tC >= tOn ? '#ef4444' : (tC > tOff ? '#f59e0b' : '#22c55e');
+    fill.setAttribute('fill', col); bulb.setAttribute('fill', col);
+    if (mistLn) {
+      const mY = 84 - (6 + (Math.max(0, Math.min(50, tOn)) / 50) * 66);
+      mistLn.setAttribute('y1', mY.toFixed(1)); mistLn.setAttribute('y2', mY.toFixed(1));
+    }
+  }
+  const needle = document.getElementById('humNeedle');
+  if (needle) {
+    const hC = Math.max(0, Math.min(100, Number(hum) || 0)), deg = -120 + (hC / 100) * 240;
+    needle.setAttribute('transform', `rotate(${deg.toFixed(1)} 70 59)`);
+  }
+}
+
+function drawSmoothWave(ctx, arr, col, w, h) {
+  if (arr.length < 2) return;
+  ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = 2.4; ctx.beginPath();
+  const pL = 32, pR = 12, pT = 16, pB = 16, pW = Math.max(10, w - pL - pR), pH = Math.max(10, h - pT - pB), sX = pW / Math.max(1, arr.length - 1);
+  for (let i = 0; i < arr.length; i++) {
+    const x = pL + i * sX, y = pT + pH - (Math.min(100, Math.max(0, arr[i])) / 100) * pH;
+    if (i === 0) ctx.moveTo(x, y);
+    else {
+      const px = pL + (i - 1) * sX, py = pT + pH - (Math.min(100, Math.max(0, arr[i - 1])) / 100) * pH, cx = (px + x) / 2;
+      ctx.bezierCurveTo(cx, py, cx, y, x, y);
+    }
+  }
+  ctx.stroke(); ctx.restore();
+}
+
+function drawChart() {
+  const c = document.getElementById('trendCanvas');
+  if (!c) return;
+  const r = c.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return;
+  const dpr = window.devicePixelRatio || 1, tW = Math.round(r.width * dpr), tH = Math.round(r.height * dpr);
+  if (c.width !== tW || c.height !== tH) { c.width = tW; c.height = tH; }
+  const ctx = c.getContext('2d');
+  ctx.save(); ctx.scale(dpr, dpr);
+  const w = r.width, h = r.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = '#94a3b8'; ctx.font = '600 10px sans-serif';
+  const lbs = ['100%', '50%', '0%'], pT = 16, pB = 16, pH = Math.max(10, h - pT - pB);
+  for (let g = 0; g < 3; g++) {
+    const gy = pT + g * (pH / 2);
+    ctx.fillText(lbs[g], 4, gy + 3);
+    ctx.strokeStyle = 'rgba(148,163,184,.15)';
+    ctx.beginPath(); ctx.moveTo(32, gy); ctx.lineTo(w - 10, gy); ctx.stroke();
+  }
+  drawSmoothWave(ctx, histPH, '#38bdf8', w, h);
+  drawSmoothWave(ctx, histEC, '#4ade80', w, h);
+  drawSmoothWave(ctx, histTemp, '#f59e0b', w, h);
+  drawSmoothWave(ctx, histHum, '#a855f7', w, h);
+  ctx.restore();
+}
+window.addEventListener('resize', drawChart);
+
+/* ===================== CROP BATCH RENDER & 2-TAP POP-UP-FREE DELETE ===================== */
+function renderBatchesTable(list) {
+  cachedBatches = Array.isArray(list) ? list : [];
+  const tb = document.getElementById('batchTbody');
+  if (!tb) return;
+  if (!cachedBatches.length) {
+    tb.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:18px;color:#94a3b8;">No active crop batches logged yet.</td></tr>';
+    return;
+  }
+  let h = '';
+  const now = Math.floor(Date.now() / 1000);
+  cachedBatches.forEach((b) => {
+    const days = Math.max(0, Math.floor((now - Number(b.sown || 0)) / 86400));
+    const st = days < 14 ? 'Transplant ' + (14 - days) + 'd' : (days < 30 ? 'Harvest ' + (30 - days) + 'd' : 'HARVEST NOW');
+    const cls = days >= 30 ? 't-badge warn' : 't-badge';
+    const bid = Number(b.id) || 0;
+    const isArmed = (armedDelId === bid);
+    h += `<tr><td><button type="button" class="code-link" onclick="inspectBatch(${bid})">🔍 ${escHtml(b.code)}</button></td><td style="font-weight:700;">${escHtml(b.crop)}</td><td class="tnum">${Number(b.qty) || 0}</td><td><span class="${cls} tnum">${st}</span></td><td style="text-align:right;"><button type="button" class="del-btn${isArmed ? ' arm' : ''}" onclick="delBatch(${bid})">${isArmed ? 'Sure?' : '✕'}</button></td></tr>`;
+  });
+  tb.innerHTML = h;
+  const bi = document.getElementById('batchInspector');
+  if (cachedBatches.length && bi && bi.style.display !== 'block' && firstLoad) {
+    inspectBatch(cachedBatches[cachedBatches.length - 1].id);
+  }
+}
+
+function inspectBatch(idx) {
+  const b = cachedBatches.find((x) => Number(x.id) === Number(idx));
+  if (!b) return;
+  const s = Number(b.sown), now = Math.floor(Date.now() / 1000), days = Math.max(0, Math.floor((now - s) / 86400));
+  const pct = Math.min(100, Math.max(4, Math.round((days / 35) * 100)));
+  const st = days < 14 ? `Day ${days}/35 — Seedling (Transplant in ${14 - days}d)` : (days < 30 ? `Day ${days}/35 — Grow Box (Harvest in ${30 - days}d)` : (days <= 35 ? `Day ${days}/35 — HARVEST WINDOW!` : `Day ${days} — Completed`));
+  document.getElementById('biTitle').innerText = `🔍 BATCH [${b.code}]`;
+  document.getElementById('biCrop').innerText = `${b.code} — ${b.crop}`;
+  document.getElementById('biQty').innerText = `${b.qty} pcs`;
+  document.getElementById('biSown').innerText = fmtFullDate(s, true);
+  document.getElementById('biTrans').innerText = fmtFullDate(s + 1209600, true);
+  document.getElementById('biHarv30').innerText = fmtFullDate(s + 2592000, false);
+  document.getElementById('biHarv35').innerText = fmtFullDate(s + 3024000, false);
+  document.getElementById('biStatus').innerText = st;
+  document.getElementById('biProgBar').style.width = pct + '%';
+  document.getElementById('batchInspector').style.display = 'block';
+}
+
+function addBatch() {
+  const c = document.getElementById('bCode').value.trim();
+  const cr = document.getElementById('bCrop').value.trim();
+  const q = parseInt(document.getElementById('bQty').value, 10);
+  const dv = document.getElementById('bDate').value;
+  const tv = document.getElementById('bTime').value || '08:00';
+  if (!c || !cr || isNaN(q) || q < 1 || !dv) {
+    showToast('⚠️ Complete all batch fields (Qty >= 1)', 'warn');
+    return;
+  }
+  const u = Math.floor(new Date(`${dv}T${tv}:00+08:00`).getTime() / 1000);
+  if (isNaN(u) || u < 1600000000) {
+    showToast('⚠️ Invalid Date/Time', 'err');
+    return;
+  }
+  sendCloudCmd({ addBatch: true, code: c, crop: cr, qty: q, time: u }, `Add Batch ${c}`)
+    .then(() => { document.getElementById('bCode').value = ''; })
+    .catch(() => {});
+}
+
+function delBatch(id) {
+  // Zero browser confirm() pop-up! Uses clean 2-tap inline confirmation
+  if (armedDelId !== id) {
+    armedDelId = id;
+    if (armedDelTimer) clearTimeout(armedDelTimer);
+    armedDelTimer = setTimeout(() => { armedDelId = null; renderBatchesTable(cachedBatches); }, 3500);
+    renderBatchesTable(cachedBatches);
+    setSilentStatus('Tap "Sure?" again within 3s to remove batch (no pop-up confirm).', 'warn');
+    return;
+  }
+  armedDelId = null;
+  if (armedDelTimer) clearTimeout(armedDelTimer);
+  document.getElementById('batchInspector').style.display = 'none';
+  sendCloudCmd({ delBatch: Number(id) }, `Delete Batch #${id}`).catch(() => {});
+}
+
+/* ===================== TELEMETRY RENDERER (1:1 ESP32 PARITY) ===================== */
+function renderStatusData(d, isLiveSync) {
+  if (!d || typeof d !== 'object') return;
+  const ph = Number(d.ph) || 0, ec = Number(d.ec) || 0, temp = Number(d.temp) || 0, hum = Number(d.hum) || 0, aqi = Number(d.aqi) || 0;
+  const phMin = Number(d.phMin !== undefined ? d.phMin : 5.5), phMax = Number(d.phMax !== undefined ? d.phMax : 6.5);
+  const ecMin = Number(d.ecMin !== undefined ? d.ecMin : 1.2), ecMax = Number(d.ecMax !== undefined ? d.ecMax : 1.5);
+  const calPhOff = Number(d.calPhOff) || 0;
+  const ppm = Math.round(ec * PPM_MULT), dev = d.deviceId || cloudCfg.devId || 'HS_---';
+  const tFanOn = Number(d.tFanOn !== undefined ? d.tFanOn : (d.tMist !== undefined ? d.tMist : 29));
+  const tFanOff = Number(d.tFanOff !== undefined ? d.tFanOff : 27);
+  const hMistOn = Number(d.hMistOn !== undefined ? d.hMistOn : 35);
+  const hMistOff = Number(d.hMistOff !== undefined ? d.hMistOff : 55);
+  lastLocked = !!d.locked;
+
+  // Track ESP32 heartbeat via uptime changes
+  const up = Number(d.uptime || 0);
+  const nowMs = Date.now();
+  if (lastUptime === null || up !== lastUptime) {
+    lastUptime = up;
+    lastUptimeChangedAt = nowMs;
+  }
+  const staleSec = Math.floor((nowMs - lastUptimeChangedAt) / 1000);
+  const espOnline = demoMode || (isLiveSync && staleSec < 30);
+
+  document.getElementById('hdrDevId').innerText = dev + ' ▾';
+  document.getElementById('lblFbPath').innerText = '/SmartHydro/devices/' + dev;
+  document.getElementById('valPH').innerText = ph.toFixed(2);
+  document.getElementById('valEC').innerText = ec.toFixed(2);
+  document.getElementById('valPPM').innerText = ppm;
+  document.getElementById('valTemp').innerText = temp.toFixed(1);
+  document.getElementById('valHum').innerText = hum.toFixed(0);
+  document.getElementById('valAqi').innerText = aqi;
+  updateClimateGauges(temp, hum, tFanOn, tFanOff);
+
+  document.getElementById('calLivePH').innerText = ph.toFixed(2);
+  document.getElementById('calLivePPM').innerText = ppm;
+  document.getElementById('calLiveEC').innerText = ec.toFixed(2);
+  document.getElementById('calLivePhOff').innerText = 'Offset: ' + (calPhOff >= 0 ? '+' : '') + calPhOff.toFixed(2);
+  document.getElementById('statePill').innerText = d.stateText || 'AUTO AI READY';
+  const alEl = document.getElementById('alertText'); if (alEl) alEl.innerText = d.alert || '';
+  document.getElementById('lblPH').innerText = phMin.toFixed(1) + '–' + phMax.toFixed(1);
+  document.getElementById('lblEC').innerText = ecMin.toFixed(1) + '–' + ecMax.toFixed(1) + ' mS/cm';
+  document.getElementById('lblFanOn').innerText = Number.isInteger(tFanOn) ? tFanOn.toFixed(0) : tFanOn.toFixed(1);
+  document.getElementById('lblFanOff').innerText = Number.isInteger(tFanOff) ? tFanOff.toFixed(0) : tFanOff.toFixed(1);
+  document.getElementById('lblMistOn').innerText = hMistOn.toFixed(0);
+  document.getElementById('lblMistOff').innerText = hMistOff.toFixed(0);
+  document.getElementById('uptimeText').innerText = fmtUptime(up);
+
+  const hc = document.getElementById('hdrPhClock');
+  if (hc) hc.innerText = 'Manila: ' + (d.phTime || getManilaNowStr());
+  const rtcMark = d.rtcOk ? (d.rtcBatLow ? 'BAT!' : '✓') : '✕';
+  const hb = document.getElementById('hwBadges');
+  if (hb) hb.innerText = `ADS1:${d.adsOk ? '✓' : '✕'} ADS2:${d.ads2Ok ? '✓' : '✕'} LCD:${d.lcdOk ? '✓' : '✕'} RTC:${rtcMark}`;
+
+  const ns = d.dose || 3, us = (d.phUpDose !== undefined ? d.phUpDose : ns), ds = (d.phDnDose !== undefined ? d.phDnDose : ns);
+  document.getElementById('subNutA').innerText = `Auto Mix → Nut B (${ns}s)`;
+  document.getElementById('subNutB').innerText = `Auto Mix → Nut A (${ns}s)`;
+  document.getElementById('subPhUp').innerText = us > 0 ? `Alkaline Burst (${us}s)` : 'Disabled (0s)';
+  document.getElementById('subPhDn').innerText = ds > 0 ? `Acidic Burst (${ds}s)` : 'Disabled (0s)';
+  document.getElementById('subResPump').innerText = `${d.resStatus || 'AUTO'} • Sched: ${d.resOnMin ?? 30}m ON/${d.resOffMin ?? 10}m OFF (${d.resStart || '09:30'}–${d.resEnd || '15:30'} Cont.)`;
+
+  const rb = document.getElementById('resSchedBadge');
+  if (rb) { rb.innerText = d.resStatus || 'AUTO'; rb.className = d.resForceOff ? 't-badge warn tnum' : 't-badge tnum'; }
+
+  const vOn = !!(d.pumps && d.pumps.valve), vNext = (d.nextTestMin !== undefined) ? d.nextTestMin : 60;
+  document.getElementById('subValve').innerText = vOn ? (d.valveCycle > 0 ? `DIVERTING • Cycle ${d.valveCycle}/${d.maxCycles || 5}` : 'DIVERTING • Test Box') : `MAIN OPEN • Next: ${vNext}m`;
+  document.getElementById('subTestNow').innerText = `EC (${d.valveTstSec || 30}s) → 3s → pH (${d.valveTstSec || 30}s)`;
+  const vb = document.getElementById('valveSchedBadge');
+  if (vb) { vb.innerText = vOn ? 'DIVERT ON' : `Every ${d.valveIntMin || 60}m`; vb.className = vOn ? 't-badge warn tnum' : 't-badge tnum'; }
+
+  // Connection Pill & Cloud Mode Badge
+  const rSsid = d.savedSSID || '';
+  const staIp = (d.staIP && d.staIP !== '0.0.0.0') ? d.staIP : '';
+  if (staIp && staIp !== lastKnownStaIp) {
+    lastKnownStaIp = staIp;
+    const ipIn = document.getElementById('inLocalIp');
+    if (ipIn) ipIn.value = staIp;
+    const lanB = document.getElementById('lanIpBadge');
+    if (lanB) lanB.innerText = staIp;
+  }
+  const wDot = document.getElementById('connDot');
+  const cmBadge = document.getElementById('cloudModeBadge');
+  if (demoMode) {
+    document.getElementById('connText').innerText = `Demo Mode • ${dev} (${staIp || 'Simulated'})`;
+    if (wDot) { wDot.style.background = '#38bdf8'; wDot.style.boxShadow = '0 0 8px #38bdf8'; }
+    if (cmBadge) { cmBadge.innerText = 'DEMO'; cmBadge.className = 't-badge warn tnum'; }
+  } else if (espOnline) {
+    document.getElementById('connText').innerText = `Cloud Live • ${rSsid || 'WiFi'} ${staIp ? '• ' + staIp : ''}`;
+    if (wDot) { wDot.style.background = '#4ade80'; wDot.style.boxShadow = '0 0 8px #4ade80'; }
+    if (cmBadge) { cmBadge.innerText = hasAuthCredentials() ? 'AUTH LIVE' : 'OPEN LIVE'; cmBadge.className = 't-badge tnum'; }
+  } else {
+    const mins = Math.max(1, Math.floor(staleSec / 60));
+    document.getElementById('connText').innerText = `ESP32 Offline (Last sync > ${staleSec < 60 ? staleSec + 's' : mins + 'm'})`;
+    if (wDot) { wDot.style.background = '#f59e0b'; wDot.style.boxShadow = '0 0 8px #f59e0b'; }
+    if (cmBadge) { cmBadge.innerText = 'ESP32 STALE'; cmBadge.className = 't-badge warn tnum'; }
+  }
+
+  // Router & RTC status boxes
+  const wb = document.getElementById('wifiStatBadge'), wx = document.getElementById('wifiStatBox');
+  if (wb && wx) {
+    if (espOnline && staIp) {
+      wb.innerText = 'CONNECTED'; wb.className = 't-badge tnum';
+      wx.style.borderColor = 'rgba(74,222,128,.65)'; wx.style.color = '#86efac';
+      wx.innerText = `✅ ESP32 Online via Router: ${rSsid || 'Connected'} • Local IP: ${staIp}`;
+    } else {
+      wb.innerText = 'OFFLINE / STALE'; wb.className = 't-badge warn tnum';
+      wx.style.borderColor = 'rgba(251,191,36,.65)'; wx.style.color = '#fde68a';
+      wx.innerText = `⚠️ Last Router: ${rSsid || 'None'} • Waiting for ESP32 cloud heartbeat...`;
+    }
+  }
+  const rcb = document.getElementById('rtcStatBadge'), rcx = document.getElementById('rtcStatBox');
+  if (rcb && rcx) {
+    const phT = d.phTime || 'UNSYNCED', cSrc = d.clockSrc || 'UNSYNCED';
+    if (d.rtcOk && !d.rtcBatLow && d.clockOk) {
+      rcb.innerText = 'DS3231 OK'; rcb.className = 't-badge tnum';
+      rcx.style.borderColor = 'rgba(74,222,128,.65)'; rcx.style.color = '#86efac';
+      rcx.innerText = `✅ ${phT} PHT • Source: ${cSrc}`;
+    } else if (d.rtcOk && d.rtcBatLow) {
+      rcb.innerText = 'BAT LOW'; rcb.className = 't-badge warn tnum';
+      rcx.style.borderColor = 'rgba(251,191,36,.65)'; rcx.style.color = '#fde68a';
+      rcx.innerText = `⚠️ ${phT} PHT • DS3231 CR2032 battery low — replace battery!`;
+    } else if (d.clockOk) {
+      rcb.innerText = 'NTP SOFT'; rcb.className = 't-badge warn tnum';
+      rcx.style.borderColor = 'rgba(251,191,36,.55)'; rcx.style.color = '#fde68a';
+      rcx.innerText = `🕒 ${phT} PHT • Source: ${cSrc}`;
+    } else {
+      rcb.innerText = 'UNSYNCED'; rcb.className = 't-badge warn tnum';
+      rcx.style.borderColor = 'rgba(248,113,113,.65)'; rcx.style.color = '#fca5a5';
+      rcx.innerText = '❌ Clock unsynced — ESP32 will sync via NTP automatically.';
+    }
+  }
+
+  // Sensor health badges
+  const humHigh = Math.max(70, hMistOff);
+  const hW = d.adsOk || d.simMode, hA = d.dhtOk || d.simMode;
+  const pOk = hW && (ph >= phMin && ph <= phMax);
+  const eOk = hW && (ec >= ecMin && ec <= ecMax);
+  const tOk = hA && (temp > -35 && temp < tFanOn);
+  const humOk = hA && (hum > hMistOn && hum <= humHigh);
+  document.getElementById('tagPH').innerText = !hW ? 'No Probe' : (pOk ? 'Optimal' : 'Adjusting');
+  document.getElementById('tagPH').className = pOk ? 't-badge' : 't-badge warn';
+  document.getElementById('tagEC').innerText = !hW ? 'No Probe' : (eOk ? 'Optimal' : (ec > ecMax ? 'High' : 'Dosing'));
+  document.getElementById('tagEC').className = eOk ? 't-badge' : 't-badge warn';
+  document.getElementById('tagTemp').innerText = !hA ? 'No Sensor' : (temp >= tFanOn ? 'Fan ON' : (temp <= tFanOff ? 'Good' : 'Normal'));
+  document.getElementById('tagTemp').className = tOk ? 't-badge' : 't-badge warn';
+  document.getElementById('tagHum').innerText = !hA ? 'No Sensor' : (hum <= hMistOn ? 'Dry' : (hum > humHigh ? 'Humid' : 'Perfect'));
+  document.getElementById('tagHum').className = humOk ? 't-badge' : 't-badge warn';
+
+  const iss = (!hW || !pOk ? 1 : 0) + (!hW || !eOk ? 1 : 0) + (!hA || !tOk ? 1 : 0) + (!hA || !humOk ? 1 : 0);
+  const nb = document.getElementById('notifBadge');
+  if (nb) {
+    if (!hW && !hA) { nb.innerText = '!'; nb.className = 'notif-badge warn tnum'; }
+    else if (iss > 0) { nb.innerText = String(iss); nb.className = 'notif-badge warn tnum'; }
+    else { nb.innerText = '✓'; nb.className = 'notif-badge tnum'; }
+  }
+  const lb = document.getElementById('lockBadge');
+  lb.innerText = d.locked ? `🔒 Locked (${d.remSec}s)` : '🔒 Unlocked';
+  lb.className = d.locked ? 'unlock-pill locked tnum' : 'unlock-pill tnum';
+
+  // Relays (only overwrite when no local tap is awaiting sync)
+  if (!pendingCmdInFlight && d.pumps) {
+    setBtn('pResPump', !!d.pumps.respump, false);
+    setBtn('pValve', vOn, d.locked);
+    setBtn('pTestNow', false, d.locked);
+    setBtn('pNutA', !!d.pumps.nuta, d.locked);
+    setBtn('pNutB', !!d.pumps.nutb, d.locked);
+    setBtn('pPhUp', !!d.pumps.phup, d.locked);
+    setBtn('pPhDown', !!d.pumps.phdown, d.locked);
+    setBtn('pMixer', !!d.pumps.mixer, d.locked);
+    setBtn('pMist', !!d.pumps.mist, false);
+    setBtn('pFan', !!d.pumps.fan, false);
+    const vEn = (d.enVoice !== undefined) ? !!d.enVoice : true;
+    setBtn('pVoiceMute', vEn, false);
+    document.getElementById('icoVoice').innerText = vEn ? '🔊' : '🔇';
+    document.getElementById('txtVoice').innerText = vEn ? 'Voice Alerts' : 'Voice Muted';
+    document.getElementById('subVoice').innerText = vEn ? 'Human Voice Active' : 'Speaker Silent';
+    const simEl = document.getElementById('chkSimMode');
+    if (simEl) simEl.checked = !!d.simMode;
+  }
+
+  // Live Trend chart history
+  const nPH = (ph / 12) * 100, nEC = Math.min(100, ec * 45), nTp = Math.min(100, Math.max(0, temp * 1.8)), nHm = Math.min(100, hum);
+  if (!histPH.length) { histPH.push(nPH); histEC.push(nEC); histTemp.push(nTp); histHum.push(nHm); }
+  if (histPH.length >= 24) { histPH.shift(); histEC.shift(); histTemp.shift(); histHum.shift(); }
+  histPH.push(nPH); histEC.push(nEC); histTemp.push(nTp); histHum.push(nHm);
+  drawChart();
+
+  // Batches from status.json
+  renderBatchesTable(d.batches || []);
+
+  // Populate editable settings inputs on first load (don't overwrite while user is typing!)
+  if (firstLoad) {
+    document.getElementById('inCalPhRef1').value = Number(d.calPhRef1 !== undefined ? d.calPhRef1 : 6.86).toFixed(2);
+    document.getElementById('inCalPhRef2').value = Number(d.calPhRef2 !== undefined ? d.calPhRef2 : 4.01).toFixed(2);
+    document.getElementById('inCalPhRef3').value = Number(d.calPhRef3 !== undefined ? d.calPhRef3 : 9.18).toFixed(2);
+    document.getElementById('inEcRef').value = Number(d.calEcRef !== undefined ? d.calEcRef : 1.41).toFixed(2);
+    document.getElementById('inCalEcK').value = Number(d.calEcK !== undefined ? d.calEcK : 1.0).toFixed(3);
+    document.getElementById('inWaterTemp').value = Number(d.waterTemp !== undefined ? d.waterTemp : 25.0).toFixed(1);
+    document.getElementById('inSensMaxV').value = Number(d.sensMaxV !== undefined ? d.sensMaxV : 2.50).toFixed(2);
+    document.getElementById('inDesPPM').value = Math.round(Number(d.calEcRef !== undefined ? d.calEcRef : 1.41) * PPM_MULT);
+    document.getElementById('inCalTempMin').value = Number(d.calTempMin !== undefined ? d.calTempMin : -40).toFixed(1);
+    document.getElementById('inCalTempMax').value = Number(d.calTempMax !== undefined ? d.calTempMax : 80).toFixed(1);
+    document.getElementById('inResOnMin').value = d.resOnMin !== undefined ? d.resOnMin : 30;
+    document.getElementById('inResOffMin').value = d.resOffMin !== undefined ? d.resOffMin : 10;
+    document.getElementById('inResStart').value = d.resStart || '09:30';
+    document.getElementById('inResEnd').value = d.resEnd || '15:30';
+    document.getElementById('inValveInt').value = d.valveIntMin !== undefined ? d.valveIntMin : 60;
+    document.getElementById('inValveDel').value = d.valveDelSec !== undefined ? d.valveDelSec : 8;
+    document.getElementById('inValveTst').value = d.valveTstSec !== undefined ? d.valveTstSec : 30;
+    document.getElementById('inMaxCycles').value = d.maxCycles !== undefined ? d.maxCycles : 5;
+    document.getElementById('inSensSec').value = d.sensSec ?? 3;
+    document.getElementById('inDose').value = d.dose ?? 3;
+    document.getElementById('inPhUpDose').value = d.phUpDose !== undefined ? d.phUpDose : (d.dose ?? 3);
+    document.getElementById('inPhDnDose').value = d.phDnDose !== undefined ? d.phDnDose : (d.dose ?? 3);
+    document.getElementById('inMix').value = d.mix ?? 240;
+    document.getElementById('inWait').value = d.wait ?? 15;
+    document.getElementById('inMistSec').value = d.mistSec ?? 15;
+    document.getElementById('inMistCool').value = d.mistCool ?? 120;
+    document.getElementById('inFanSec').value = d.fanSec ?? 120;
+    document.getElementById('inTgInt').value = d.tgIntMin ?? 60;
+    document.getElementById('inEcMin').value = ecMin;
+    document.getElementById('inEcMax').value = ecMax;
+    document.getElementById('inPhMin').value = phMin;
+    document.getElementById('inPhMax').value = phMax;
+    document.getElementById('inFanOn').value = tFanOn.toFixed(1);
+    document.getElementById('inFanOff').value = tFanOff.toFixed(1);
+    document.getElementById('inMistOn').value = hMistOn.toFixed(0);
+    document.getElementById('inMistOff').value = hMistOff.toFixed(0);
+    document.getElementById('inTgChat').value = d.tgChat || '';
+    document.getElementById('inTgToken').value = '';
+    document.getElementById('inDevId').value = dev;
+    document.getElementById('inWebUser').value = d.webUser || '';
+    document.getElementById('inApSsid').value = d.apSSID || '';
+    document.getElementById('inSsid').value = d.savedSSID || '';
+    document.getElementById('chkAutoPH').checked = !!d.enAutoPH;
+    document.getElementById('chkAutoEC').checked = !!d.enAutoEC;
+    firstLoad = false;
+  }
+}
+
+/* ===================== POLLING LOOP ===================== */
+function scheduleNextPoll() {
+  if (pollTimer) clearTimeout(pollTimer);
+  const ms = demoMode ? 2200 : (activeTab === 'timers' ? 1800 : 2500);
+  pollTimer = setTimeout(() => fetchStatus(false), ms);
+}
+
+async function fetchStatus(forceNow = false) {
+  const admOv = document.getElementById('adminLoginOverlay');
+  const cldOv = document.getElementById('cloudSetupOverlay');
+  if ((admOv && admOv.style.display !== 'none') || (cldOv && cldOv.style.display !== 'none')) {
+    scheduleNextPoll();
+    return;
+  }
+  if (demoMode) {
+    demoTick++;
+    if (!demoState) demoState = createInitialDemoState();
+    demoState.uptime += 2;
+    demoState.phTime = getManilaNowStr();
+    demoState.ph = Number((6.05 + Math.sin(demoTick * 0.4) * 0.12).toFixed(2));
+    demoState.ec = Number((1.36 + Math.cos(demoTick * 0.35) * 0.06).toFixed(2));
+    demoState.temp = Number((26.9 + Math.sin(demoTick * 0.25) * 1.1).toFixed(1));
+    demoState.hum = Number((56 + Math.cos(demoTick * 0.3) * 6).toFixed(1));
+    renderStatusData(demoState, true);
+    scheduleNextPoll();
+    return;
+  }
+  if (!cloudCfg.fbUrl || !cloudCfg.devId) { scheduleNextPoll(); return; }
+  if (fetchBusy && !forceNow) { scheduleNextPoll(); return; }
+  fetchBusy = true;
+  const myReq = ++statusReqId;
+  try {
+    const data = await fbRequest(`/SmartHydro/devices/${encodeURIComponent(cloudCfg.devId)}/status.json`, 'GET', null, 5500);
+    if (myReq !== statusReqId) return;
+    if (data && typeof data === 'object') {
+      renderStatusData(data, true);
+    } else {
+      document.getElementById('connText').innerText = `Waiting for ESP32 (${cloudCfg.devId})...`;
+    }
+  } catch (err) {
+    if (myReq === statusReqId) {
+      document.getElementById('connText').innerText = 'Cloud Reconnecting...';
+      const wDot = document.getElementById('connDot');
+      if (wDot) { wDot.style.background = '#ef4444'; wDot.style.boxShadow = '0 0 8px #ef4444'; }
+    }
+  } finally {
+    if (myReq === statusReqId) {
+      fetchBusy = false;
+      scheduleNextPoll();
+    }
+  }
+}
+
+/* ===================== EXACT 1:1 USER ACTIONS (ROUTED TO FIREBASE cmd.json) ===================== */
+function togglePump(n) {
+  tapSeq++;
+  const map = { respump: 'pResPump', valve: 'pValve', mixer: 'pMixer', mist: 'pMist', fan: 'pFan', voice: 'pVoiceMute' };
+  const labels = {
+    respump: 'Reservoir Irrigation Pump', valve: 'NO Valve Diverter', testnow: 'Sequential EC→pH Test',
+    nuta: 'Nutrient A Dose', nutb: 'Nutrient B Dose', phup: 'pH UP Dose', phdown: 'pH DOWN Dose',
+    mixer: 'Water Mixer', mist: 'Misting Pump', fan: 'Exhaust Fan', stop: 'Emergency Stop',
+    voice: 'Voice Alert Toggle', testvoice: 'Test Voice Speaker'
+  };
+  if (n === 'stop') {
+    ['pResPump','pValve','pNutA','pNutB','pPhUp','pPhDown','pMixer','pMist','pFan'].forEach((id) => {
+      const e = document.getElementById(id); if (e) e.classList.remove('on');
+    });
+  } else if (map[n] && !(lastLocked && (n === 'valve' || n === 'mixer'))) {
+    const e = document.getElementById(map[n]);
+    if (e) e.classList.toggle('on');
+  }
+  sendCloudCmd({ togglePump: n }, labels[n] || n).catch(() => fetchStatus(true));
+}
+
+function updateSubAuto() {
+  sendCloudCmd({
+    enAutoPH: !!document.getElementById('chkAutoPH').checked,
+    enAutoEC: !!document.getElementById('chkAutoEC').checked
+  }, 'Auto AI Rules').catch(() => {});
+}
+
+function toggleSimMode() {
+  const simEl = document.getElementById('chkSimMode');
+  if (!simEl) return;
+  const en = !!simEl.checked;
+  sendCloudCmd({ simMode: en }, en ? 'Test Sim Mode ON' : 'Hardware Sensor Mode ON').catch(() => fetchStatus(true));
+}
+
+function saveManualCalibration() {
+  if (firstLoad) { showToast('⏳ Loading current settings...', 'warn'); fetchStatus(true); return; }
+  sendCloudCmd({
+    saveCal: true,
+    phRef1: parseFloat(document.getElementById('inCalPhRef1').value) || 6.86,
+    phRef2: parseFloat(document.getElementById('inCalPhRef2').value) || 4.01,
+    phRef3: parseFloat(document.getElementById('inCalPhRef3').value) || 9.18,
+    ecRef: parseFloat(document.getElementById('inEcRef').value) || 1.41,
+    ecK: parseFloat(document.getElementById('inCalEcK').value) || 1.0,
+    waterTemp: parseFloat(document.getElementById('inWaterTemp').value) || 25.0,
+    sensMaxV: parseFloat(document.getElementById('inSensMaxV').value) || 2.50,
+    tMin0V: parseFloat(document.getElementById('inCalTempMin').value) || -40.0,
+    tMax5V: parseFloat(document.getElementById('inCalTempMax').value) || 80.0
+  }, 'Manual Calibration & Scale').then(() => { firstLoad = true; }).catch(() => {});
+}
+
+function matchPH() {
+  const v = parseFloat(document.getElementById('inDesPH').value);
+  if (isNaN(v)) { showToast('⚠️ Enter Desired pH', 'warn'); return; }
+  sendCloudCmd({ calAction: 'phmatch', val: v }, `Match Live pH → ${v.toFixed(2)}`).then(() => { firstLoad = true; }).catch(() => {});
+}
+
+function matchTDS() {
+  const p = parseFloat(document.getElementById('inDesPPM').value);
+  if (isNaN(p)) { showToast('⚠️ Enter Desired TDS (PPM)', 'warn'); return; }
+  sendCloudCmd({ calAction: 'tdsmatch', ppm: p }, `Match Live TDS → ${Math.round(p)} PPM`).then(() => { firstLoad = true; }).catch(() => {});
+}
+
+function calibrate(t) {
+  sendCloudCmd({
+    calAction: t,
+    ref1: parseFloat(document.getElementById('inCalPhRef1').value) || 6.86,
+    ref2: parseFloat(document.getElementById('inCalPhRef2').value) || 4.01,
+    ref3: parseFloat(document.getElementById('inCalPhRef3').value) || 9.18
+  }, `Buffer Calibration (${t})`).then(() => { firstLoad = true; }).catch(() => {});
+}
+
+function saveConfig() {
+  if (firstLoad) { showToast('⏳ Loading current settings...', 'warn'); fetchStatus(true); return; }
+  let tFanOn = parseFloat(document.getElementById('inFanOn').value); if (isNaN(tFanOn)) tFanOn = 29.0;
+  tFanOn = Math.max(15.0, Math.min(50.0, tFanOn));
+  let tFanOff = parseFloat(document.getElementById('inFanOff').value); if (isNaN(tFanOff)) tFanOff = 27.0;
+  if (tFanOff >= tFanOn) tFanOff = Number((tFanOn - 1.0).toFixed(1));
+  let hMistOn = parseFloat(document.getElementById('inMistOn').value); if (isNaN(hMistOn)) hMistOn = 35;
+  hMistOn = Math.max(10, Math.min(85, hMistOn));
+  let hMistOff = parseFloat(document.getElementById('inMistOff').value); if (isNaN(hMistOff)) hMistOff = 55;
+  if (hMistOff <= hMistOn) hMistOff = Math.min(95, hMistOn + 5);
+  const ecMin = parseFloat(document.getElementById('inEcMin').value), ecMax = parseFloat(document.getElementById('inEcMax').value);
+  const phMin = parseFloat(document.getElementById('inPhMin').value), phMax = parseFloat(document.getElementById('inPhMax').value);
+  if (!isNaN(ecMin) && !isNaN(ecMax) && ecMin >= ecMax) { showToast('⚠️ EC Min must be less than EC Max', 'warn'); return; }
+  if (!isNaN(phMin) && !isNaN(phMax) && phMin >= phMax) { showToast('⚠️ pH Min must be less than pH Max', 'warn'); return; }
+
+  const payload = {
+    saveSettings: true,
+    ecMin, ecMax, phMin, phMax,
+    sensSec: parseInt(document.getElementById('inSensSec').value, 10) || 3,
+    dose: parseInt(document.getElementById('inDose').value, 10) || 3,
+    phUpDose: parseInt(document.getElementById('inPhUpDose').value, 10) || 0,
+    phDnDose: parseInt(document.getElementById('inPhDnDose').value, 10) || 0,
+    mix: parseInt(document.getElementById('inMix').value, 10) || 240,
+    wait: parseInt(document.getElementById('inWait').value, 10) || 15,
+    mistSec: parseInt(document.getElementById('inMistSec').value, 10) || 15,
+    mistCool: parseInt(document.getElementById('inMistCool').value, 10) || 120,
+    fanSec: parseInt(document.getElementById('inFanSec').value, 10) || 120,
+    tgIntMin: parseInt(document.getElementById('inTgInt').value, 10) || 60,
+    tFanOn, tFanOff, hMistOn, hMistOff,
+    valveIntMin: parseInt(document.getElementById('inValveInt').value, 10) || 60,
+    valveDelSec: parseInt(document.getElementById('inValveDel').value, 10) || 8,
+    valveTstSec: parseInt(document.getElementById('inValveTst').value, 10) || 30,
+    maxCycles: parseInt(document.getElementById('inMaxCycles').value, 10) || 5,
+    resOnMin: parseInt(document.getElementById('inResOnMin').value, 10) || 30,
+    resOffMin: parseInt(document.getElementById('inResOffMin').value, 10) || 10,
+    resStart: document.getElementById('inResStart').value || '09:30',
+    resEnd: document.getElementById('inResEnd').value || '15:30',
+    tgChat: document.getElementById('inTgChat').value.trim(),
+    tgToken: document.getElementById('inTgToken').value.trim()
+  };
+  sendCloudCmd(payload, 'All Timers & AI Thresholds')
+    .then(() => { document.getElementById('inTgToken').value = ''; firstLoad = true; })
+    .catch(() => {});
+}
+
+function saveAdminAp() {
+  if (firstLoad) { showToast('⏳ Loading current settings...', 'warn'); fetchStatus(true); return; }
+  const apP = document.getElementById('inApPass').value;
+  if (apP.length > 0 && apP.length < 8) { showToast('⚠️ AP Password must be at least 8 characters', 'warn'); return; }
+  const newDev = document.getElementById('inDevId').value.trim();
+  const newU = document.getElementById('inWebUser').value.trim();
+  const newP = document.getElementById('inWebPass').value;
+  const payload = {
+    saveAdmin: true,
+    devId: newDev,
+    u: newU,
+    p: newP,
+    as: document.getElementById('inApSsid').value.trim(),
+    ap: apP
+  };
+  sendCloudCmd(payload, 'Device ID, Admin & AP').then(async () => {
+    // Keep Online PWA Admin Login synced with ESP32 Admin credentials
+    if (newU.length > 0 || newP.length > 0) {
+      await setAdminCreds(newU || adminCreds.user, newP);
+    }
+    document.getElementById('inWebPass').value = '';
+    document.getElementById('inApPass').value = '';
+    if (!demoMode && newDev.length >= 3 && newDev !== cloudCfg.devId) {
+      // Follow the renamed Device ID after ESP32 finishes saving (~5s)
+      setTimeout(() => {
+        cloudCfg.devId = newDev;
+        saveCloudCfg();
+        rememberUnit(newDev);
+        firstLoad = true;
+        fetchStatus(true);
+      }, 5500);
+    } else {
+      firstLoad = true;
+    }
+  }).catch(() => {});
+}
+
+function saveWifi() {
+  const rawS = document.getElementById('inSsid').value.trim();
+  const rawP = document.getElementById('inPass').value;
+  if (!rawS) { showToast('⚠️ Enter WiFi SSID', 'warn'); return; }
+  sendCloudCmd({ saveWifi: true, ssid: rawS, pass: rawP }, `Switch Router → ${rawS}`)
+    .then(() => { document.getElementById('inPass').value = ''; })
+    .catch(() => {});
+}
+
+function sendTestReport() {
+  sendCloudCmd({ aiReport: true }, 'Telegram AI Report').catch(() => {});
+}
+
+function openLocalEsp(path) {
+  const raw = (document.getElementById('inLocalIp').value || lastKnownStaIp || '192.168.4.1').trim();
+  const host = raw.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+  if (!host) { setSilentStatus('⚠️ Enter ESP32 Local IP first.', 'warn'); return; }
+  const targetUrl = `http://${host}${path || '/'}`;
+  // Explicit user-initiated navigation allowed once through Pop-up Shield
+  window.__SH_ALLOW_POPUP_ONCE__ = true;
+  const win = window.open(targetUrl, '_blank');
+  if (!win) window.location.href = targetUrl;
+  setSilentStatus(`📡 Opening local ESP32 (${targetUrl})...`, 'ok');
+}
+
+/* ===================== BOOTSTRAP ===================== */
+syncMuteUI();
+updatePwaInstallUI();
+fillLoginInputs();
+
+// Handle PWA shortcut hashes (#dash, #timers, #crop, #net)
+(function applyInitialHash() {
+  const h = (location.hash || '').replace('#', '');
+  if (['dash', 'timers', 'crop', 'net'].includes(h)) switchTab(h);
+})();
+
+// One-Time Cloud Setup ONLY on very first launch; after that ALWAYS show Admin Login on every app open!
+if (!isCloudConfigured()) {
+  openCloudSetup(false);
+} else if (sessionStorage.getItem(SESSION_UNLOCK_KEY) === '1') {
+  document.getElementById('cloudSetupOverlay').style.display = 'none';
+  document.getElementById('adminLoginOverlay').style.display = 'none';
+  setSilentStatus(`☁️ Reconnecting to ${cloudCfg.devId}...`, 'warn');
+  fetchStatus(true);
+} else {
+  showAdminLogin('');
+}
+
+</script>
+</body>
+</html>
