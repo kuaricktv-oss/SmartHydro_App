@@ -1,0 +1,371 @@
+name: Deploy SmartHydro Pro S3 Online PWA (Android)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build_and_deploy_pwa:
+    name: Build & Deploy SmartHydro S3 Android PWA
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install SVG-to-PNG icon renderer (librsvg2-bin)
+        run: |
+          if ! command -v rsvg-convert >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq librsvg2-bin
+          fi
+
+      - name: Stage SmartHydro HTML & auto-generate PWA manifest, Service Worker, and Android icons
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf _site
+          mkdir -p _site/icons
+
+          # 1. Auto-locate SmartHydro HTML (works whether uploaded as SmartHydro_Online_App.html, index.html, or docs/index.html)
+          SRC_HTML=""
+          HAS_SPLIT_JS="0"
+          if [ -f "docs/index.html" ]; then
+            SRC_HTML="docs/index.html"
+            if [ -f "docs/app.js" ]; then
+              cp "docs/app.js" "_site/app.js"
+              HAS_SPLIT_JS="1"
+            fi
+          elif [ -f "index.html" ]; then
+            SRC_HTML="index.html"
+            if [ -f "app.js" ]; then
+              cp "app.js" "_site/app.js"
+              HAS_SPLIT_JS="1"
+            fi
+          elif [ -f "SmartHydro_Online_App.html" ]; then
+            SRC_HTML="SmartHydro_Online_App.html"
+          else
+            SRC_HTML="$(find . -maxdepth 3 -type f -iname '*SmartHydro*.html' ! -path './_site/*' ! -path './.git/*' | sort | head -n 1 || true)"
+          fi
+
+          if [ -z "$SRC_HTML" ] || [ ! -f "$SRC_HTML" ]; then
+            echo "::error::Could not find SmartHydro_Online_App.html (or index.html / docs/index.html) in this repository! Please upload SmartHydro_Online_App.html to your GitHub repo root."
+            exit 1
+          fi
+
+          echo "Using HTML source: $SRC_HTML"
+          cp "$SRC_HTML" "_site/index.html"
+          touch "_site/.nojekyll"
+
+          # 2. Generate PWA Web App Manifest (Android Standalone App)
+          cat <<'EOF' > _site/manifest.json
+          {
+            "id": "./",
+            "name": "SmartHydro Pro S3 — Online Controller",
+            "short_name": "SmartHydro S3",
+            "description": "Online commercial hydroponics controller for ESP32-S3-N16R8 with real-time telemetry, relay override, AI dosing, crop calendar, and built-in pop-up notification blocker.",
+            "start_url": "./",
+            "scope": "./",
+            "display": "standalone",
+            "display_override": ["standalone", "minimal-ui"],
+            "orientation": "portrait-primary",
+            "background_color": "#020c06",
+            "theme_color": "#020c06",
+            "categories": ["utilities", "productivity", "lifestyle"],
+            "icons": [
+              {
+                "src": "./icons/icon-192.png",
+                "sizes": "192x192",
+                "type": "image/png",
+                "purpose": "any"
+              },
+              {
+                "src": "./icons/icon-512.png",
+                "sizes": "512x512",
+                "type": "image/png",
+                "purpose": "any"
+              },
+              {
+                "src": "./icons/icon-maskable-512.png",
+                "sizes": "512x512",
+                "type": "image/png",
+                "purpose": "maskable"
+              }
+            ],
+            "shortcuts": [
+              {
+                "name": "Dashboard",
+                "short_name": "Dashboard",
+                "url": "./#dash",
+                "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+              },
+              {
+                "name": "Trends & AI",
+                "short_name": "Trends",
+                "url": "./#timers",
+                "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+              },
+              {
+                "name": "Crop Calendar",
+                "short_name": "Calendar",
+                "url": "./#crop",
+                "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+              },
+              {
+                "name": "Settings",
+                "short_name": "Settings",
+                "url": "./#net",
+                "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+              }
+            ]
+          }
+          EOF
+
+          # 3. Generate Offline App Shell + Strict Pop-up Notification Blocker Service Worker
+          APP_JS_ENTRY=""
+          if [ "$HAS_SPLIT_JS" = "1" ]; then
+            APP_JS_ENTRY="  './app.js',"
+          fi
+
+          cat <<EOF > _site/sw.js
+          /* SmartHydro Pro v11.1 S3 — Offline App Shell + Strict Notification Blocker Service Worker */
+          const CACHE_NAME = 'smarthydro-s3-pwa-v11.1.2';
+          const APP_SHELL = [
+            './',
+            './index.html',
+          ${APP_JS_ENTRY}
+            './manifest.json',
+            './icons/icon-192.png',
+            './icons/icon-512.png',
+            './icons/icon-maskable-512.png'
+          ].filter(Boolean);
+
+          // Hard-block any Service Worker notification display (zero Android pop-up notifications)
+          try {
+            if (self.registration && typeof self.registration.showNotification === 'function') {
+              self.registration.showNotification = () => Promise.resolve();
+            }
+          } catch (_) {}
+
+          self.addEventListener('install', (event) => {
+            event.waitUntil(
+              caches.open(CACHE_NAME)
+                .then((cache) => cache.addAll(APP_SHELL))
+                .then(() => self.skipWaiting())
+            );
+          });
+
+          self.addEventListener('activate', (event) => {
+            event.waitUntil(
+              caches.keys()
+                .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+                .then(() => self.clients.claim())
+            );
+          });
+
+          // Intentionally swallow any push events so zero system pop-up notifications ever appear
+          self.addEventListener('push', (event) => {
+            event.waitUntil(Promise.resolve());
+          });
+
+          self.addEventListener('notificationclick', (event) => {
+            if (event.notification) event.notification.close();
+          });
+
+          self.addEventListener('fetch', (event) => {
+            const req = event.request;
+            if (req.method !== 'GET') return;
+
+            const url = new URL(req.url);
+            // Never intercept Firebase Realtime DB or Google Auth requests
+            if (
+              url.hostname.includes('firebaseio.com') ||
+              url.hostname.includes('firebasedatabase.app') ||
+              url.hostname.includes('googleapis.com') ||
+              url.origin !== self.location.origin
+            ) {
+              return;
+            }
+
+            // Network-first with offline cache fallback for app shell
+            event.respondWith(
+              fetch(req)
+                .then((res) => {
+                  if (res && res.status === 200 && res.type === 'basic') {
+                    const clone = res.clone();
+                    caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
+                  }
+                  return res;
+                })
+                .catch(() => caches.match(req).then((hit) => hit || caches.match('./index.html')))
+            );
+          });
+          EOF
+
+          # 4. Generate Crisp Android App Icons (192x192, 512x512, 512x512 Maskable)
+          if [ -f "docs/icons/icon-192.png" ] && [ -f "docs/icons/icon-512.png" ] && [ -f "docs/icons/icon-maskable-512.png" ]; then
+            cp docs/icons/icon-*.png _site/icons/
+          else
+            TMP_SVG_DIR="$(mktemp -d)"
+            cat <<'EOF' > "$TMP_SVG_DIR/icon.svg"
+          <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+            <defs>
+              <radialGradient id="bg" cx="30%" cy="22%" r="82%">
+                <stop offset="0%" stop-color="#0d4a2b"/>
+                <stop offset="55%" stop-color="#052113"/>
+                <stop offset="100%" stop-color="#020c06"/>
+              </radialGradient>
+              <radialGradient id="glow" cx="50%" cy="46%" r="44%">
+                <stop offset="0%" stop-color="#22c55e" stop-opacity="0.34"/>
+                <stop offset="100%" stop-color="#22c55e" stop-opacity="0"/>
+              </radialGradient>
+              <linearGradient id="leafFill" x1="15%" y1="10%" x2="85%" y2="90%">
+                <stop offset="0%" stop-color="#4ade80"/>
+                <stop offset="52%" stop-color="#10b981"/>
+                <stop offset="100%" stop-color="#06b6d4"/>
+              </linearGradient>
+              <linearGradient id="dropFill" x1="20%" y1="0%" x2="80%" y2="100%">
+                <stop offset="0%" stop-color="#67e8f9"/>
+                <stop offset="100%" stop-color="#0284c7"/>
+              </linearGradient>
+            </defs>
+            <rect x="0" y="0" width="512" height="512" rx="112" ry="112" fill="url(#bg)"/>
+            <circle cx="256" cy="240" r="210" fill="url(#glow)"/>
+            <rect x="14" y="14" width="484" height="484" rx="102" ry="102" fill="none" stroke="#4ade80" stroke-opacity="0.45" stroke-width="8"/>
+            <g transform="translate(30.0,30.0) scale(0.8828)">
+              <path d="M356 84C224 84 114 168 114 318C114 388 164 434 234 434C388 434 428 282 428 122C428 100 410 84 388 84H356Z" fill="url(#leafFill)" fill-opacity="0.30" stroke="#4ade80" stroke-width="22" stroke-linejoin="round"/>
+              <path d="M116 402C182 320 264 256 376 172" stroke="#dcfce7" stroke-width="20" stroke-linecap="round"/>
+              <path d="M214 312L218 228M280 258L348 266" stroke="#bbf7d0" stroke-width="14" stroke-linecap="round" stroke-opacity="0.85"/>
+              <path d="M168 102C168 102 124 152 124 182C124 206 144 226 168 226C192 226 212 206 212 182C212 152 168 102 168 102Z" fill="url(#dropFill)" stroke="#e0f2fe" stroke-width="10"/>
+              <path d="M316 356A48 48 0 0 1 384 356" fill="none" stroke="#38bdf8" stroke-width="14" stroke-linecap="round"/>
+              <path d="M290 330A84 84 0 0 1 410 330" fill="none" stroke="#38bdf8" stroke-width="14" stroke-linecap="round" stroke-opacity="0.72"/>
+              <circle cx="350" cy="390" r="14" fill="#4ade80"/>
+            </g>
+          </svg>
+          EOF
+
+            cat <<'EOF' > "$TMP_SVG_DIR/icon-maskable.svg"
+          <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+            <defs>
+              <radialGradient id="bg" cx="30%" cy="22%" r="82%">
+                <stop offset="0%" stop-color="#0d4a2b"/>
+                <stop offset="55%" stop-color="#052113"/>
+                <stop offset="100%" stop-color="#020c06"/>
+              </radialGradient>
+              <radialGradient id="glow" cx="50%" cy="46%" r="44%">
+                <stop offset="0%" stop-color="#22c55e" stop-opacity="0.34"/>
+                <stop offset="100%" stop-color="#22c55e" stop-opacity="0"/>
+              </radialGradient>
+              <linearGradient id="leafFill" x1="15%" y1="10%" x2="85%" y2="90%">
+                <stop offset="0%" stop-color="#4ade80"/>
+                <stop offset="52%" stop-color="#10b981"/>
+                <stop offset="100%" stop-color="#06b6d4"/>
+              </linearGradient>
+              <linearGradient id="dropFill" x1="20%" y1="0%" x2="80%" y2="100%">
+                <stop offset="0%" stop-color="#67e8f9"/>
+                <stop offset="100%" stop-color="#0284c7"/>
+              </linearGradient>
+            </defs>
+            <rect x="0" y="0" width="512" height="512" rx="0" ry="0" fill="url(#bg)"/>
+            <circle cx="256" cy="240" r="210" fill="url(#glow)"/>
+            <g transform="translate(81.0,81.0) scale(0.6836)">
+              <path d="M356 84C224 84 114 168 114 318C114 388 164 434 234 434C388 434 428 282 428 122C428 100 410 84 388 84H356Z" fill="url(#leafFill)" fill-opacity="0.30" stroke="#4ade80" stroke-width="22" stroke-linejoin="round"/>
+              <path d="M116 402C182 320 264 256 376 172" stroke="#dcfce7" stroke-width="20" stroke-linecap="round"/>
+              <path d="M214 312L218 228M280 258L348 266" stroke="#bbf7d0" stroke-width="14" stroke-linecap="round" stroke-opacity="0.85"/>
+              <path d="M168 102C168 102 124 152 124 182C124 206 144 226 168 226C192 226 212 206 212 182C212 152 168 102 168 102Z" fill="url(#dropFill)" stroke="#e0f2fe" stroke-width="10"/>
+              <path d="M316 356A48 48 0 0 1 384 356" fill="none" stroke="#38bdf8" stroke-width="14" stroke-linecap="round"/>
+              <path d="M290 330A84 84 0 0 1 410 330" fill="none" stroke="#38bdf8" stroke-width="14" stroke-linecap="round" stroke-opacity="0.72"/>
+              <circle cx="350" cy="390" r="14" fill="#4ade80"/>
+            </g>
+          </svg>
+          EOF
+
+            if command -v rsvg-convert >/dev/null 2>&1; then
+              rsvg-convert -w 192 -h 192 "$TMP_SVG_DIR/icon.svg" -o _site/icons/icon-192.png
+              rsvg-convert -w 512 -h 512 "$TMP_SVG_DIR/icon.svg" -o _site/icons/icon-512.png
+              rsvg-convert -w 512 -h 512 "$TMP_SVG_DIR/icon-maskable.svg" -o _site/icons/icon-maskable-512.png
+            else
+              render_chrome_icon() {
+                local svg_file="$1" size="$2" out_png="$3"
+                local wrap_html="$TMP_SVG_DIR/wrap_${size}.html"
+                printf '<!DOCTYPE html><html><head><style>*{margin:0;padding:0}html,body{width:%spx;height:%spx;overflow:hidden;background:transparent}svg{width:%spx;height:%spx;display:block}</style></head><body>' "$size" "$size" "$size" "$size" > "$wrap_html"
+                cat "$svg_file" >> "$wrap_html"
+                printf '</body></html>' >> "$wrap_html"
+                google-chrome --headless=new --no-sandbox --disable-gpu --hide-scrollbars --default-background-color=00000000 --window-size="${size},${size}" --screenshot="$out_png" "file://${wrap_html}"
+              }
+              render_chrome_icon "$TMP_SVG_DIR/icon.svg" 192 "_site/icons/icon-192.png"
+              render_chrome_icon "$TMP_SVG_DIR/icon.svg" 512 "_site/icons/icon-512.png"
+              render_chrome_icon "$TMP_SVG_DIR/icon-maskable.svg" 512 "_site/icons/icon-maskable-512.png"
+            fi
+            rm -rf "$TMP_SVG_DIR"
+          fi
+
+      - name: Verify generated PWA bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check _site/sw.js
+          if [ -f "_site/app.js" ]; then
+            node --check _site/app.js
+          fi
+          python3 - <<'PY'
+          import json, pathlib, struct
+
+          site = pathlib.Path('_site')
+          idx = site / 'index.html'
+          assert idx.exists() and idx.stat().st_size > 50000, f'index.html missing or too small ({idx.stat().st_size if idx.exists() else 0} bytes)'
+          html_text = idx.read_text(encoding='utf-8')
+          assert 'SmartHydro' in html_text, 'index.html does not look like SmartHydro app'
+
+          manifest = json.loads((site / 'manifest.json').read_text(encoding='utf-8'))
+          assert manifest.get('display') == 'standalone', 'manifest display must be standalone'
+          for icon in manifest['icons']:
+              p = site / icon['src'].lstrip('./')
+              assert p.exists(), f'Missing icon: {p}'
+              raw = p.read_bytes()
+              assert raw[:8] == b'\x89PNG\r\n\x1a\n', f'Invalid PNG header: {p}'
+              w, h = struct.unpack('>II', raw[16:24])
+              ew, eh = map(int, icon['sizes'].split('x'))
+              assert (w, h) == (ew, eh), f'Icon {p} size {w}x{h} != {ew}x{eh}'
+              print(f'  OK {p} ({w}x{h}, {len(raw):,} bytes)')
+
+          print(f'PWA verification PASSED! index.html = {idx.stat().st_size:,} bytes')
+          PY
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./_site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Print Android Install Link
+        if: always() && steps.deployment.outputs.page_url != ''
+        run: |
+          {
+            echo '## SmartHydro Pro S3 Online PWA Deployed!'
+            echo ''
+            echo "**Open this link in Android Chrome:** ${{ steps.deployment.outputs.page_url }}"
+            echo ''
+            echo '1. Tap **Install as Android App** (or Chrome `⋮` menu -> **Add to Home screen / Install app**).'
+            echo '2. Complete **One-Time Cloud Setup** once (Firebase API Key, DB URL, Device ID, Email & Password).'
+            echo '3. Every app launch after that shows **Admin Login** (default: `admin` / `admin123`).'
+          } >> "$GITHUB_STEP_SUMMARY"
