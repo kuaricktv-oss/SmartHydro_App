@@ -6,6 +6,7 @@ Updated Build: Editable Fan Temp (29C->27C) + Dry Humidity Mist (35%->55%)
                + Digital Climate Gauges + Animated Web UI + Anti-Drop 24/7 AP + Offline Voice MP3
                + Hardware-Locked Offline License Key System
                + Native I2C DS3231 RTC (Manila UTC+8 Offline & Restart Accuracy)
+               + Test-Box Auto-Pump Flow Sync & Manual-OFF Dry-Run Protection
 ============================================================================
 */
 
@@ -1636,6 +1637,12 @@ String triggerSmartOverride(String p) {
   }
 
   if (p == "respump") {
+    bool flowLocked = (doserState == VALVE_PRE_DELAY || doserState == TESTING_EC || doserState == EC_TO_PH_PAUSE || doserState == TESTING_PH || manualValveOvr);
+    if (flowLocked) {
+      String msg = "Reservoir Pump Locked: Valve Test Flow active (turn Valve OFF or press Emergency Stop).";
+      setAlertTextSafe(msg);
+      return "ERR:" + msg;
+    }
     if (stateResPump && !resPumpForceOff) {
       resPumpForceOff = true;
       setRelay(PIN_RES_PUMP, stateResPump, false);
@@ -1671,15 +1678,18 @@ String triggerSmartOverride(String p) {
       manualValveOvr = false;
       setRelay(PIN_VALVE, stateValve, false);
       setProbePower(false, false);
+      updateReservoirPumpEngine(now);
       queueVoiceAlert("/voice/valve_off.mp3", "Solenoid valve is off. Main water supply is open.");
       setAlertTextSafe("Solenoid Valve: OFF (Main Supply Open / Auto Test Ready).");
     } else {
       manualValveOvr = true;
       setRelay(PIN_VALVE, stateValve, true);
+      if (!stateResPump) setRelay(PIN_RES_PUMP, stateResPump, true);
+      updateReservoirPumpEngine(now);
       setProbePower(true, true);
       forceSensorRefresh = true;
       queueVoiceAlert("/voice/valve_on.mp3", "Solenoid valve is on. Diverting water to the test box.");
-      setAlertTextSafe("Solenoid Valve: Manual ON (Diverting Water to Test Box).");
+      setAlertTextSafe("Solenoid Valve: Manual ON (Reservoir Pump Auto-ON -> Test Box).");
     }
     return "OK";
   }
@@ -3008,10 +3018,11 @@ void processPendingCloudActions() {
 void updateReservoirPumpEngine(unsigned long now) {
   String newStatus = "";
 
-  if (doserState == VALVE_PRE_DELAY || doserState == TESTING_EC || doserState == EC_TO_PH_PAUSE || doserState == TESTING_PH) {
+  bool autoTestNeedsFlow = (doserState == VALVE_PRE_DELAY || doserState == TESTING_EC || doserState == EC_TO_PH_PAUSE || doserState == TESTING_PH);
+  if (autoTestNeedsFlow || manualValveOvr) {
     if (!stateResPump) setRelay(PIN_RES_PUMP, stateResPump, true);
-    resPumpRemSec = doserRemSec;
-    newStatus = "TEST FLOW (VALVE DIVERT)";
+    resPumpRemSec = autoTestNeedsFlow ? doserRemSec : 0;
+    newStatus = autoTestNeedsFlow ? "TEST FLOW (VALVE DIVERT)" : "MANUAL VALVE FLOW";
   } else if (resPumpForceOff) {
     if (stateResPump) setRelay(PIN_RES_PUMP, stateResPump, false);
     resPumpRemSec = 0;
@@ -3189,7 +3200,7 @@ void runAutomationEngine() {
 
       if (!(ads1Connected || SIMULATE_SENSORS)) break;
 
-      bool hourlyDue = (sinceLastTest >= intervalMs) && (enableAutoEC || enableAutoPH);
+      bool hourlyDue = !resPumpForceOff && (sinceLastTest >= intervalMs) && (enableAutoEC || enableAutoPH);
       if (manualTestRequested || hourlyDue) {
         manualTestRequested = false;
         manualValveOvr = false;
@@ -3203,8 +3214,10 @@ void runAutomationEngine() {
 
         setProbePower(false, false);
         setRelay(PIN_VALVE, stateValve, true);
+        if (!stateResPump) setRelay(PIN_RES_PUMP, stateResPump, true);
         doserState = VALVE_PRE_DELAY;
         doserTimerStart = now;
+        updateReservoirPumpEngine(now);
         queueVoiceAlert("/voice/valve_divert.mp3", "The valve is on. Diverting water to the test box.");
         setAlertTextSafe("NO Valve ON (Test Box): Waiting " + String(valveDelaySec) + "s before EC Test (pH OFF)...");
       }
@@ -3373,6 +3386,7 @@ void runAutomationEngine() {
           valveSessionActive = false;
           lastHourlyTest = now;
           doserState = DOSER_IDLE;
+          updateReservoirPumpEngine(now);
 
           if ((needPhUp || needPhDown) && phDoseCycleCount >= maxDoseCycles) {
             queueVoiceAlert("/voice/ph_limit.mp3", "Warning. Maximum P H dosing cycles reached. Closing solenoid valve.");
@@ -3459,8 +3473,10 @@ void runAutomationEngine() {
         setRelay(PIN_MIXER, stateMixer, false);
         if (valveSessionActive) {
           setRelay(PIN_VALVE, stateValve, true);
+          if (!stateResPump) setRelay(PIN_RES_PUMP, stateResPump, true);
           doserState = VALVE_PRE_DELAY;
           doserTimerStart = now;
+          updateReservoirPumpEngine(now);
           if (currentTestPhase == PHASE_EC) {
             queueVoiceAlert("/voice/retest_ec.mp3", "Mixing complete. Diverting water to retest E C.");
             setAlertTextSafe("Mixing done! Diverting to Test Box & re-testing EC in " + String(valveDelaySec) + "s...");
