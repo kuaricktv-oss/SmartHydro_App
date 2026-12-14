@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- SmartHydro Pro v11.1 S3 Online Cloud Controller PWA (Build: v11.1.2-github-pwa) -->
+<!-- SmartHydro Pro v11.1 S3 Online Cloud Controller PWA (Build: v11.1.3-animated-pwa) -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -216,6 +216,92 @@ th{color:#6ee7b7;font-size:.64rem;text-transform:uppercase;background:rgba(6,32,
 .login-msg{min-height:18px;font-size:.74rem;font-weight:700;margin-top:8px;color:#fde68a}
 .subtle-link{background:none;border:none;color:#94a3b8;font-size:.72rem;font-weight:700;cursor:pointer;padding:6px 8px;text-decoration:underline;text-underline-offset:3px}
 .subtle-link:hover{color:#a7f3d0}
+/* ===== GPU-ACCELERATED UI ANIMATIONS (Synced with SmartHydro .ino) ===== */
+body::before{content:'';position:fixed;inset:-25%;z-index:-1;pointer-events:none;background:radial-gradient(circle at 22% 24%,rgba(34,197,94,.16) 0%,transparent 38%),radial-gradient(circle at 78% 22%,rgba(6,182,212,.14) 0%,transparent 40%),radial-gradient(circle at 52% 84%,rgba(16,185,129,.10) 0%,transparent 42%);animation:shBgDrift 18s ease-in-out infinite alternate;will-change:transform}
+@keyframes shBgDrift{0%{transform:translate3d(-2%,-1%,0) scale(1)}100%{transform:translate3d(2%,2%,0) scale(1.06)}}
+.leaf-logo{animation:shLeafGlow 3.6s ease-in-out infinite}
+.leaf-logo svg{animation:shLeafSway 5s ease-in-out infinite;transform-origin:center bottom}
+@keyframes shLeafGlow{0%,100%{box-shadow:0 0 16px rgba(34,197,94,.38),inset 0 0 8px rgba(74,222,128,.18)}50%{box-shadow:0 0 26px rgba(74,222,128,.65),inset 0 0 12px rgba(74,222,128,.32)}}
+@keyframes shLeafSway{0%,100%{transform:rotate(-2deg) scale(1)}50%{transform:rotate(3deg) scale(1.05)}}
+.icon-btn,.avatar-circle,.state-pill,.view-btn,.code-link,.play-btn,.del-btn,.btn-neon{transition:transform .16s cubic-bezier(.22,1,.36,1),box-shadow .22s ease,border-color .22s ease,filter .2s ease}
+.icon-btn:hover,.avatar-circle:hover,.state-pill:hover,.view-btn:hover{border-color:rgba(74,222,128,.85);box-shadow:0 0 14px rgba(34,197,94,.35)}
+.icon-btn:active,.avatar-circle:active,.state-pill:active,.btn-neon:active,.code-link:active,.play-btn:active,.del-btn:active{transform:scale(.94)}
+.btn-neon{position:relative;overflow:hidden}
+.btn-neon::after{content:'';position:absolute;top:0;left:-120%;width:60%;height:100%;background:linear-gradient(105deg,transparent,rgba(255,255,255,.22),transparent);transform:skewX(-18deg);transition:left .55s ease;pointer-events:none}
+.btn-neon:hover::after{left:140%}
+.btn-neon:hover{filter:brightness(1.08);box-shadow:0 6px 20px rgba(16,185,129,.32)}
+.pulse-dot{position:relative;color:#4ade80}
+.pulse-dot::after{content:'';position:absolute;inset:-4px;border-radius:50%;border:1.8px solid currentColor;opacity:0;animation:shRadar 2.2s cubic-bezier(0,.55,.45,1) infinite;pointer-events:none}
+@keyframes shRadar{0%{transform:scale(.7);opacity:.85}100%{transform:scale(2.5);opacity:0}}
+.notif-badge.warn{animation:shWarnPulse 1.7s ease-in-out infinite}
+@keyframes shWarnPulse{0%,100%{transform:scale(1);box-shadow:0 0 0 0 rgba(239,68,68,.65)}50%{transform:scale(1.1);box-shadow:0 0 0 6px rgba(239,68,68,0)}}
+.hero-banner{transition:border-color .35s ease,box-shadow .35s ease,background .35s ease}
+.hero-art{animation:shRayBreath 6s ease-in-out infinite}
+@keyframes shRayBreath{0%,100%{opacity:.34;transform:translateX(0)}50%{opacity:.54;transform:translateX(-6px)}}
+.hero-check{animation:shCheckGlow 2.8s ease-in-out infinite}
+@keyframes shCheckGlow{0%,100%{box-shadow:0 0 0 0 rgba(74,222,128,.45)}50%{box-shadow:0 0 0 8px rgba(74,222,128,0)}}
+.hero-banner.warn .hero-check{animation:shWarnPulse 1.8s ease-in-out infinite}
+.t-card{transition:transform .24s cubic-bezier(.22,1,.36,1),box-shadow .28s ease,border-color .28s ease;animation:shCardRise .48s cubic-bezier(.22,1,.36,1) both}
+.t-card:nth-child(2){animation-delay:.06s}
+.t-card:nth-child(3){animation-delay:.12s}
+.t-card:nth-child(4){animation-delay:.18s}
+@keyframes shCardRise{from{opacity:0;transform:translateY(14px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
+.t-card::before{content:'';position:absolute;inset:0;background:linear-gradient(125deg,rgba(255,255,255,.09) 0%,transparent 42%,transparent 100%);pointer-events:none;opacity:.75}
+.t-card:hover{transform:translateY(-2px);box-shadow:0 12px 26px rgba(0,0,0,.48)}
+.t-card.is-warn{border-color:rgba(251,191,36,.92)!important;animation:shCardWarn 1.9s ease-in-out infinite}
+@keyframes shCardWarn{0%,100%{box-shadow:0 0 0 0 rgba(245,158,11,.35),0 8px 20px rgba(0,0,0,.42)}50%{box-shadow:0 0 0 5px rgba(245,158,11,.14),0 0 22px rgba(245,158,11,.42)}}
+.t-ico svg{animation:shDropFloat 3.6s ease-in-out infinite}
+.t-card.green .t-ico svg{animation-delay:.4s}
+.t-card.amber .t-ico svg{animation-delay:.8s}
+.t-card.purple .t-ico svg{animation-delay:1.2s}
+@keyframes shDropFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-2.4px)}}
+.val-pop{animation:shValPop .44s cubic-bezier(.22,1,.36,1)}
+@keyframes shValPop{0%{transform:scale(1);text-shadow:0 0 0 transparent}38%{transform:scale(1.07);color:#86efac;text-shadow:0 0 14px rgba(74,222,128,.75)}100%{transform:scale(1);text-shadow:0 0 0 transparent}}
+#tempFill{transition:y .58s cubic-bezier(.22,1,.36,1),height .58s cubic-bezier(.22,1,.36,1),fill .45s ease}
+#tempBulb{transition:fill .45s ease,filter .45s ease}
+#tempBulb.hot{filter:drop-shadow(0 0 6px #ef4444);animation:shHeatPulse 1.25s ease-in-out infinite}
+@keyframes shHeatPulse{0%,100%{opacity:1;filter:drop-shadow(0 0 4px #ef4444)}50%{opacity:.82;filter:drop-shadow(0 0 11px #f87171)}}
+#tempMistLine{transition:y1 .45s ease,y2 .45s ease}
+#humNeedle{transform-origin:70px 59px;transition:transform .75s cubic-bezier(.22,1.18,.36,1);will-change:transform}
+.ovr-pill{position:relative;overflow:hidden;transition:background .25s ease,border-color .25s ease,box-shadow .28s ease,transform .14s ease}
+.ovr-pill:hover:not(.locked){border-color:rgba(74,222,128,.55)}
+.sw{transition:background .24s ease,border-color .24s ease,box-shadow .24s ease}
+.knob{transition:transform .24s cubic-bezier(.34,1.56,.64,1),background .2s ease}
+.ovr-pill.on .sw{box-shadow:0 0 10px rgba(34,197,94,.55)}
+#pResPump.on::after,#pMixer.on::after{content:'';position:absolute;top:0;left:-85%;width:75%;height:100%;background:linear-gradient(100deg,transparent,rgba(56,189,248,.18),rgba(74,222,128,.22),transparent);animation:shWaterSweep 2.1s linear infinite;pointer-events:none}
+@keyframes shWaterSweep{0%{left:-85%}100%{left:130%}}
+#pResPump.on .ovr-ico{animation:shWaveBob 1.5s ease-in-out infinite;background:rgba(6,182,212,.22)}
+@keyframes shWaveBob{0%,100%{transform:translateY(0) rotate(-3deg)}50%{transform:translateY(-2.5px) rotate(3deg)}}
+#pFan.on .ovr-ico{background:rgba(56,189,248,.22);box-shadow:0 0 12px rgba(56,189,248,.45)}
+#pFan.on .fan-svg{animation:shFanSpin 1.05s linear infinite}
+@keyframes shFanSpin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+#pMixer.on .ovr-ico{animation:shMixerSwirl 1.35s ease-in-out infinite;background:rgba(56,189,248,.22)}
+@keyframes shMixerSwirl{0%,100%{transform:scale(1) rotate(0deg)}50%{transform:scale(1.12) rotate(16deg)}}
+#pMist.on .ovr-ico{animation:shMistFloat 1.6s ease-in-out infinite;background:rgba(168,85,247,.26)}
+@keyframes shMistFloat{0%,100%{transform:translateX(0) scale(1);opacity:1}50%{transform:translateX(3px) scale(1.1);opacity:.78}}
+#pNutA.on,#pNutB.on,#pPhUp.on,#pPhDown.on,#pValve.on{animation:shDoseGlow 1.35s ease-in-out infinite}
+#pNutA.on .ovr-ico,#pNutB.on .ovr-ico,#pPhUp.on .ovr-ico,#pPhDown.on .ovr-ico,#pValve.on .ovr-ico{animation:shDoseIcon 1.1s ease-in-out infinite;background:rgba(74,222,128,.24)}
+@keyframes shDoseGlow{0%,100%{box-shadow:0 0 12px rgba(34,197,94,.38)}50%{box-shadow:0 0 22px rgba(74,222,128,.72)}}
+@keyframes shDoseIcon{0%,100%{transform:scale(1)}50%{transform:scale(1.14)}}
+.ovr-pill.stop-btn:hover{box-shadow:0 0 18px rgba(239,68,68,.52);border-color:#fca5a5}
+.unlock-pill.locked{animation:shWarnPulse 1.7s ease-in-out infinite}
+.page.active{animation:shPageIn .28s cubic-bezier(.22,1,.36,1) both}
+@keyframes shPageIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+.nav-tab{transition:color .2s ease}
+.nav-tab svg{transition:transform .24s cubic-bezier(.34,1.56,.64,1),filter .2s ease}
+.nav-tab.active svg{transform:translateY(-2px) scale(1.09);filter:drop-shadow(0 0 6px rgba(74,222,128,.65))}
+.nav-tab.active::before{animation:shTabBar .26s cubic-bezier(.34,1.56,.64,1) both;box-shadow:0 0 10px #4ade80}
+@keyframes shTabBar{from{transform:scaleX(.2);opacity:0}to{transform:scaleX(1);opacity:1}}
+.toast{animation:shToastIn .28s cubic-bezier(.22,1.18,.36,1) both}
+@keyframes shToastIn{from{opacity:0;transform:translateY(-14px) scale(.95)}to{opacity:1;transform:translateY(0) scale(1)}}
+.login-card{animation:shModalIn .34s cubic-bezier(.22,1,.36,1) both;box-shadow:0 20px 50px rgba(0,0,0,.68),0 0 32px rgba(16,185,129,.18)}
+@keyframes shModalIn{from{opacity:0;transform:translateY(18px) scale(.94)}to{opacity:1;transform:translateY(0) scale(1)}}
+.login-card.shake{animation:shShake .42s ease both!important;border-color:#f87171!important}
+@keyframes shShake{0%,100%{transform:translateX(0)}18%,54%{transform:translateX(-8px)}36%,72%{transform:translateX(8px)}86%{transform:translateX(-4px)}}
+.batch-inspector{animation:shPageIn .3s cubic-bezier(.22,1,.36,1) both}
+.bi-progress-bar{position:relative;overflow:hidden;transition:width .78s cubic-bezier(.22,1,.36,1);background:linear-gradient(90deg,#06b6d4,#10b981,#4ade80,#10b981);background-size:200% 100%;animation:shBarFlow 2.6s linear infinite}
+@keyframes shBarFlow{0%{background-position:0% 50%}100%{background-position:200% 50%}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 </style>
 </head>
 <body>
@@ -334,25 +420,25 @@ th{color:#6ee7b7;font-size:.64rem;text-transform:uppercase;background:rgba(6,32,
     </div>
 
     <div class="telemetry-grid">
-      <div class="t-card cyan">
+      <div class="t-card cyan" id="cardPH">
         <div class="t-head"><div class="t-ico-wrap"><div class="t-ico"><svg width="18" height="20" viewBox="0 0 24 26" fill="none"><path d="M12 2.2l6.2 6.5a8.8 8.8 0 1 1-12.4 0z" fill="#06b6d4" fill-opacity="0.45" stroke="#38bdf8" stroke-width="2"/></svg></div><span class="t-label">Acidity (pH)</span></div><span class="t-badge" id="tagPH">Optimal</span></div>
         <div class="t-val tnum"><span id="valPH">0.00</span> <small>pH</small></div>
         <div class="t-sub tnum"><span>Target: <b id="lblPH">5.5–6.5</b></span><span>3-Pt Cal</span></div>
       </div>
-      <div class="t-card green">
+      <div class="t-card green" id="cardEC">
         <div class="t-head"><div class="t-ico-wrap"><div class="t-ico"><svg width="18" height="20" viewBox="0 0 24 26" fill="none"><path d="M9 3h6m-5 0v5.2L4.7 14.5A2 2 0 0 0 4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3a2 2 0 0 0-.7-1.5L14 8.2V3" fill="#22c55e" fill-opacity="0.38" stroke="#4ade80" stroke-width="2" stroke-linecap="round"/></svg></div><span class="t-label">Nutrient EC</span></div><span class="t-badge" id="tagEC">Optimal</span></div>
         <div class="t-val tnum" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;"><span><span id="valEC">0.00</span> <small>EC</small></span><span style="font-size:0.76rem;font-weight:800;color:#86efac;background:rgba(16,185,129,0.22);border:1px solid rgba(74,222,128,0.48);padding:3px 8px;border-radius:999px;"><span id="valPPM">0</span> PPM</span></div>
         <div class="t-sub tnum"><span>Target EC: <b id="lblEC">1.2–1.5 mS/cm</b></span></div>
       </div>
-      <div class="t-card amber">
+      <div class="t-card amber" id="cardTemp">
         <div class="t-head"><div class="t-ico-wrap"><div class="t-ico"><svg width="18" height="20" viewBox="0 0 24 26" fill="none"><path d="M14 14.8V4a2.5 2.5 0 0 0-5 0v10.8a4.5 4.5 0 1 0 5 0z" fill="#f59e0b" fill-opacity="0.4" stroke="#fbbf24" stroke-width="2"/></svg></div><span class="t-label">Temperature</span></div><span class="t-badge" id="tagTemp">Good</span></div>
         <div class="gauge-wrap"><svg class="gauge-svg" viewBox="0 0 120 106"><rect x="16" y="3" width="88" height="100" rx="22" fill="rgba(2,12,6,.58)" stroke="rgba(251,191,36,.35)" stroke-width="1.3"/><g fill="#cbd5e1" font-size="6.8" font-weight="700" text-anchor="end"><text x="42" y="14.5">50</text><text x="42" y="27.7">40</text><text x="42" y="40.9">30</text><text x="42" y="54.1">20</text><text x="42" y="67.3">10</text><text x="42" y="80.5">0</text></g><g stroke="#94a3b8" stroke-width="1"><line x1="45" y1="12" x2="52" y2="12"/><line x1="45" y1="25.2" x2="52" y2="25.2"/><line x1="45" y1="38.4" x2="52" y2="38.4"/><line x1="45" y1="51.6" x2="52" y2="51.6"/><line x1="45" y1="64.8" x2="52" y2="64.8"/><line x1="45" y1="78" x2="52" y2="78"/></g><g fill="#94a3b8" font-size="6.4" font-weight="700" text-anchor="start"><text x="78" y="14.5">122</text><text x="78" y="27.7">104</text><text x="78" y="40.9">86</text><text x="78" y="54.1">68</text><text x="78" y="67.3">50</text><text x="78" y="80.5">32</text></g><g stroke="#94a3b8" stroke-width="1"><line x1="68" y1="12" x2="75" y2="12"/><line x1="68" y1="25.2" x2="75" y2="25.2"/><line x1="68" y1="38.4" x2="75" y2="38.4"/><line x1="68" y1="51.6" x2="75" y2="51.6"/><line x1="68" y1="64.8" x2="75" y2="64.8"/><line x1="68" y1="78" x2="75" y2="78"/></g><rect x="55" y="10" width="10" height="75" rx="5" fill="rgba(15,23,42,.92)" stroke="rgba(255,255,255,.26)" stroke-width="1.2"/><rect id="tempFill" x="57" y="42" width="6" height="42" rx="3" fill="#22c55e"/><line id="tempMistLine" x1="51" y1="39.7" x2="69" y2="39.7" stroke="#fde047" stroke-width="1.4" stroke-dasharray="2 2"/><circle id="tempBulb" cx="60" cy="87" r="9.5" fill="#22c55e" stroke="rgba(255,255,255,.35)" stroke-width="1.5"/><circle cx="57" cy="84" r="2.3" fill="rgba(255,255,255,.55)"/><text x="36" y="96" fill="#fde68a" font-size="8" font-weight="800" text-anchor="middle">°C</text><text x="84" y="96" fill="#94a3b8" font-size="8" font-weight="800" text-anchor="middle">°F</text></svg></div>
         <div class="t-val tnum center"><span id="valTemp">0.0</span> <small>°C</small></div>
         <div class="t-sub tnum"><span>Fan: <b id="lblFanOn">29</b>°C→<b id="lblFanOff">27</b>°C</span></div>
       </div>
-      <div class="t-card purple">
+      <div class="t-card purple" id="cardHum">
         <div class="t-head"><div class="t-ico-wrap"><div class="t-ico"><svg width="18" height="20" viewBox="0 0 24 26" fill="none"><path d="M12 2.2l6.2 6.5a8.8 8.8 0 1 1-12.4 0z" fill="#a855f7" fill-opacity="0.42" stroke="#c084fc" stroke-width="2"/></svg></div><span class="t-label">Air Humidity</span></div><span class="t-badge" id="tagHum">Perfect</span></div>
-        <div class="gauge-wrap"><svg class="gauge-svg" viewBox="0 0 140 114"><circle cx="70" cy="59" r="54" fill="rgba(2,12,6,.58)" stroke="rgba(192,132,252,.38)" stroke-width="1.4"/><path d="M 34.1 79.8 A 41.5 41.5 0 1 1 105.9 79.8" fill="none" stroke="rgba(203,213,225,.42)" stroke-width="3.2" stroke-dasharray="1.4 3.5"/><path d="M 38.8 77.0 A 36 36 0 0 1 48.8 29.9" fill="none" stroke="#ef4444" stroke-width="6.2"/><path d="M 48.8 29.9 A 36 36 0 0 1 96.8 34.9" fill="none" stroke="#22c55e" stroke-width="6.2"/><path d="M 96.8 34.9 A 36 36 0 0 1 101.2 77.0" fill="none" stroke="#06b6d4" stroke-width="6.2"/><g fill="#e2e8f0" font-size="7.2" font-weight="800" text-anchor="middle"><text x="29" y="87">0</text><text x="27" y="38">25</text><text x="70" y="15">50</text><text x="113" y="38">75</text><text x="110" y="87">100</text></g><text x="48" y="61" fill="#fca5a5" font-size="5.6" font-weight="800" text-anchor="middle">DRY</text><text x="70" y="38" fill="#86efac" font-size="5.6" font-weight="800" text-anchor="middle">PERFECT</text><text x="92" y="61" fill="#67e8f9" font-size="5.6" font-weight="800" text-anchor="middle">HUMID</text><text x="70" y="81" fill="#94a3b8" font-size="6.1" font-weight="700" text-anchor="middle">HYGROMETER %</text><g id="humNeedle" transform="rotate(-120 70 59)"><polygon points="68.4,61 70,21 71.6,61" fill="#f8fafc"/><circle cx="70" cy="59" r="4.6" fill="#c084fc" stroke="#f8fafc" stroke-width="1.5"/></g></svg></div>
+        <div class="gauge-wrap"><svg class="gauge-svg" viewBox="0 0 140 114"><circle cx="70" cy="59" r="54" fill="rgba(2,12,6,.58)" stroke="rgba(192,132,252,.38)" stroke-width="1.4"/><path d="M 34.1 79.8 A 41.5 41.5 0 1 1 105.9 79.8" fill="none" stroke="rgba(203,213,225,.42)" stroke-width="3.2" stroke-dasharray="1.4 3.5"/><path d="M 38.8 77.0 A 36 36 0 0 1 48.8 29.9" fill="none" stroke="#ef4444" stroke-width="6.2"/><path d="M 48.8 29.9 A 36 36 0 0 1 96.8 34.9" fill="none" stroke="#22c55e" stroke-width="6.2"/><path d="M 96.8 34.9 A 36 36 0 0 1 101.2 77.0" fill="none" stroke="#06b6d4" stroke-width="6.2"/><g fill="#e2e8f0" font-size="7.2" font-weight="800" text-anchor="middle"><text x="29" y="87">0</text><text x="27" y="38">25</text><text x="70" y="15">50</text><text x="113" y="38">75</text><text x="110" y="87">100</text></g><text x="48" y="61" fill="#fca5a5" font-size="5.6" font-weight="800" text-anchor="middle">DRY</text><text x="70" y="38" fill="#86efac" font-size="5.6" font-weight="800" text-anchor="middle">PERFECT</text><text x="92" y="61" fill="#67e8f9" font-size="5.6" font-weight="800" text-anchor="middle">HUMID</text><text x="70" y="81" fill="#94a3b8" font-size="6.1" font-weight="700" text-anchor="middle">HYGROMETER %</text><g id="humNeedle" style="transform:rotate(-120deg)"><polygon points="68.4,61 70,21 71.6,61" fill="#f8fafc"/><circle cx="70" cy="59" r="4.6" fill="#c084fc" stroke="#f8fafc" stroke-width="1.5"/></g></svg></div>
         <div class="t-val tnum center"><span id="valHum">0</span> <small>% RH</small></div>
         <div class="t-sub tnum"><span>Mist: <b id="lblMistOn">35</b>%→<b id="lblMistOff">55</b>%</span><span>AQI: <b id="valAqi">0</b>%</span></div>
       </div>
@@ -373,7 +459,7 @@ th{color:#6ee7b7;font-size:.64rem;text-transform:uppercase;background:rgba(6,32,
             <button type="button" id="pPhDown" class="ovr-pill" onclick="togglePump('phdown')"><div class="ovr-left"><div class="ovr-ico">⬇️</div><div class="ovr-txt-wrap"><span class="ovr-txt">pH DOWN Dose</span><span class="ovr-sub" id="subPhDn">Acidic Burst (3s)</span></div></div><div class="sw"><div class="knob"></div></div></button>
             <button type="button" id="pMixer" class="ovr-pill" onclick="togglePump('mixer')"><div class="ovr-left"><div class="ovr-ico">💦</div><div class="ovr-txt-wrap"><span class="ovr-txt">Water Mixer</span><span class="ovr-sub">Reservoir Circulation</span></div></div><div class="sw"><div class="knob"></div></div></button>
             <button type="button" id="pMist" class="ovr-pill" onclick="togglePump('mist')"><div class="ovr-left"><div class="ovr-ico">💨</div><div class="ovr-txt-wrap"><span class="ovr-txt">Misting Pump</span><span class="ovr-sub">Dry Humidity Control</span></div></div><div class="sw"><div class="knob"></div></div></button>
-            <button type="button" id="pFan" class="ovr-pill" onclick="togglePump('fan')"><div class="ovr-left"><div class="ovr-ico">🪭</div><div class="ovr-txt-wrap"><span class="ovr-txt">Exhaust Fan</span><span class="ovr-sub">Temp & Air Exchange</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button type="button" id="pFan" class="ovr-pill" onclick="togglePump('fan')"><div class="ovr-left"><div class="ovr-ico"><svg class="fan-svg" width="17" height="17" viewBox="0 0 24 24" fill="none"><path d="M12 12C12 7.5 15.5 4 17.5 6C19.5 8 16.5 11.5 12 12ZM12 12C16.5 12 20 15.5 18 17.5C16 19.5 12.5 16.5 12 12ZM12 12C12 16.5 8.5 20 6.5 18C4.5 16 7.5 12.5 12 12ZM12 12C7.5 12 4 8.5 6 6.5C8 4.5 11.5 7.5 12 12Z" fill="#38bdf8" fill-opacity=".85" stroke="#bae6fd" stroke-width="1.2" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.2" fill="#f8fafc"/></svg></div><div class="ovr-txt-wrap"><span class="ovr-txt">Exhaust Fan</span><span class="ovr-sub">Temp & Air Exchange</span></div></div><div class="sw"><div class="knob"></div></div></button>
             <button type="button" class="ovr-pill stop-btn" onclick="togglePump('stop')"><div class="ovr-left"><div class="ovr-ico" style="background:rgba(239,68,68,0.28);">🛑</div><div class="ovr-txt-wrap"><span class="ovr-txt">Emergency Stop</span><span class="ovr-sub">Halt All Relays</span></div></div></button>
             <button type="button" id="pVoiceMute" class="ovr-pill on" onclick="togglePump('voice')"><div class="ovr-left"><div class="ovr-ico" id="icoVoice">🔊</div><div class="ovr-txt-wrap"><span class="ovr-txt" id="txtVoice">Voice Alerts</span><span class="ovr-sub" id="subVoice">Human Voice Active</span></div></div><div class="sw"><div class="knob"></div></div></button>
             <button type="button" id="pTestVoice" class="ovr-pill" onclick="togglePump('testvoice')"><div class="ovr-left"><div class="ovr-ico">🎙️</div><div class="ovr-txt-wrap"><span class="ovr-txt">Test Speaker</span><span class="ovr-sub">Play Voice Sample</span></div></div></button>
@@ -1200,6 +1286,7 @@ async function doAdminLogin() {
   try {
     const ok = await verifyAdminCreds(user, pass);
     if (!ok) {
+      shakeModal('adminLoginOverlay');
       if (msg) { msg.style.color = '#fca5a5'; msg.innerText = '❌ Incorrect Admin Username or Password.'; }
       if (lp) { lp.value = ''; lp.focus(); }
       return;
@@ -1481,6 +1568,27 @@ function setBtn(id, on, lk) {
   e.classList.toggle('locked', lk && !on);
 }
 
+function setValAnim(id, txt) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const s = String(txt);
+  if (el.innerText !== s) {
+    const had = el.dataset.vInit === '1';
+    el.innerText = s;
+    el.dataset.vInit = '1';
+    if (had) { el.classList.remove('val-pop'); void el.offsetWidth; el.classList.add('val-pop'); }
+  }
+}
+
+function shakeModal(ovId) {
+  const card = document.querySelector('#' + ovId + ' .login-card');
+  if (!card) return;
+  card.classList.remove('shake');
+  void card.offsetWidth;
+  card.classList.add('shake');
+  setTimeout(() => card.classList.remove('shake'), 460);
+}
+
 function updateClimateGauges(temp, hum, tFanOn, tFanOff) {
   const fill = document.getElementById('tempFill'), bulb = document.getElementById('tempBulb'), mistLn = document.getElementById('tempMistLine');
   if (fill && bulb) {
@@ -1489,6 +1597,7 @@ function updateClimateGauges(temp, hum, tFanOn, tFanOff) {
     fill.setAttribute('y', barY.toFixed(1)); fill.setAttribute('height', barH.toFixed(1));
     const col = tC >= tOn ? '#ef4444' : (tC > tOff ? '#f59e0b' : '#22c55e');
     fill.setAttribute('fill', col); bulb.setAttribute('fill', col);
+    bulb.classList.toggle('hot', tC >= tOn);
     if (mistLn) {
       const mY = 84 - (6 + (Math.max(0, Math.min(50, tOn)) / 50) * 66);
       mistLn.setAttribute('y1', mY.toFixed(1)); mistLn.setAttribute('y2', mY.toFixed(1));
@@ -1497,14 +1606,18 @@ function updateClimateGauges(temp, hum, tFanOn, tFanOff) {
   const needle = document.getElementById('humNeedle');
   if (needle) {
     const hC = Math.max(0, Math.min(100, Number(hum) || 0)), deg = -120 + (hC / 100) * 240;
-    needle.setAttribute('transform', `rotate(${deg.toFixed(1)} 70 59)`);
+    needle.removeAttribute('transform');
+    needle.style.transform = `rotate(${deg.toFixed(1)}deg)`;
   }
 }
 
-function drawSmoothWave(ctx, arr, col, w, h) {
+let chartRaf = 0, lastChartTick = 0;
+function drawSmoothWave(ctx, arr, col, w, h, pulse) {
   if (arr.length < 2) return;
-  ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = 2.4; ctx.beginPath();
-  const pL = 32, pR = 12, pT = 16, pB = 16, pW = Math.max(10, w - pL - pR), pH = Math.max(10, h - pT - pB), sX = pW / Math.max(1, arr.length - 1);
+  const pL = 32, pR = 14, pT = 16, pB = 16, pW = Math.max(10, w - pL - pR), pH = Math.max(10, h - pT - pB), sX = pW / Math.max(1, arr.length - 1);
+  let lx = pL, ly = pT + pH;
+  ctx.save();
+  ctx.beginPath();
   for (let i = 0; i < arr.length; i++) {
     const x = pL + i * sX, y = pT + pH - (Math.min(100, Math.max(0, arr[i])) / 100) * pH;
     if (i === 0) ctx.moveTo(x, y);
@@ -1512,11 +1625,22 @@ function drawSmoothWave(ctx, arr, col, w, h) {
       const px = pL + (i - 1) * sX, py = pT + pH - (Math.min(100, Math.max(0, arr[i - 1])) / 100) * pH, cx = (px + x) / 2;
       ctx.bezierCurveTo(cx, py, cx, y, x, y);
     }
+    lx = x; ly = y;
   }
-  ctx.stroke(); ctx.restore();
+  ctx.strokeStyle = col; ctx.lineWidth = 2.4; ctx.shadowColor = col; ctx.shadowBlur = 7; ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.lineTo(lx, pT + pH); ctx.lineTo(pL, pT + pH); ctx.closePath();
+  const grd = ctx.createLinearGradient(0, pT, 0, pT + pH);
+  grd.addColorStop(0, col + '2e'); grd.addColorStop(1, col + '00');
+  ctx.fillStyle = grd; ctx.fill();
+  const rOut = 3.2 + pulse * 5.2;
+  ctx.beginPath(); ctx.arc(lx, ly, rOut, 0, Math.PI * 2); ctx.strokeStyle = col; ctx.globalAlpha = Math.max(0, 0.72 * (1 - pulse)); ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.globalAlpha = 1; ctx.beginPath(); ctx.arc(lx, ly, 3.1, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill();
+  ctx.beginPath(); ctx.arc(lx, ly, 1.4, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill();
+  ctx.restore();
 }
 
-function drawChart() {
+function drawChart(ts) {
   const c = document.getElementById('trendCanvas');
   if (!c) return;
   const r = c.getBoundingClientRect();
@@ -1535,13 +1659,25 @@ function drawChart() {
     ctx.strokeStyle = 'rgba(148,163,184,.15)';
     ctx.beginPath(); ctx.moveTo(32, gy); ctx.lineTo(w - 10, gy); ctx.stroke();
   }
-  drawSmoothWave(ctx, histPH, '#38bdf8', w, h);
-  drawSmoothWave(ctx, histEC, '#4ade80', w, h);
-  drawSmoothWave(ctx, histTemp, '#f59e0b', w, h);
-  drawSmoothWave(ctx, histHum, '#a855f7', w, h);
+  const pulse = (((typeof ts === 'number' ? ts : performance.now()) % 1800) / 1800);
+  drawSmoothWave(ctx, histPH, '#38bdf8', w, h, pulse);
+  drawSmoothWave(ctx, histEC, '#4ade80', w, h, (pulse + 0.25) % 1);
+  drawSmoothWave(ctx, histTemp, '#f59e0b', w, h, (pulse + 0.5) % 1);
+  drawSmoothWave(ctx, histHum, '#a855f7', w, h, (pulse + 0.75) % 1);
   ctx.restore();
 }
-window.addEventListener('resize', drawChart);
+(function startChartPulse() {
+  const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduce) return;
+  function tick(ts) {
+    if (activeTab === 'dash' && !document.hidden && histPH.length >= 2 && (ts - lastChartTick) >= 50) {
+      lastChartTick = ts; drawChart(ts);
+    }
+    chartRaf = requestAnimationFrame(tick);
+  }
+  chartRaf = requestAnimationFrame(tick);
+})();
+window.addEventListener('resize', () => drawChart());
 
 /* ===================== CROP BATCH RENDER & 2-TAP POP-UP-FREE DELETE ===================== */
 function renderBatchesTable(list) {
@@ -1649,11 +1785,11 @@ function renderStatusData(d, isLiveSync) {
 
   document.getElementById('hdrDevId').innerText = dev + ' ▾';
   document.getElementById('lblFbPath').innerText = '/SmartHydro/devices/' + dev;
-  document.getElementById('valPH').innerText = ph.toFixed(2);
-  document.getElementById('valEC').innerText = ec.toFixed(2);
-  document.getElementById('valPPM').innerText = ppm;
-  document.getElementById('valTemp').innerText = temp.toFixed(1);
-  document.getElementById('valHum').innerText = hum.toFixed(0);
+  setValAnim('valPH', ph.toFixed(2));
+  setValAnim('valEC', ec.toFixed(2));
+  setValAnim('valPPM', ppm);
+  setValAnim('valTemp', temp.toFixed(1));
+  setValAnim('valHum', hum.toFixed(0));
   document.getElementById('valAqi').innerText = aqi;
   updateClimateGauges(temp, hum, tFanOn, tFanOff);
 
@@ -1707,16 +1843,16 @@ function renderStatusData(d, isLiveSync) {
   const cmBadge = document.getElementById('cloudModeBadge');
   if (demoMode) {
     document.getElementById('connText').innerText = `Demo Mode • ${dev} (${staIp || 'Simulated'})`;
-    if (wDot) { wDot.style.background = '#38bdf8'; wDot.style.boxShadow = '0 0 8px #38bdf8'; }
+    if (wDot) { wDot.style.background = '#38bdf8'; wDot.style.color = '#38bdf8'; wDot.style.boxShadow = '0 0 8px #38bdf8'; }
     if (cmBadge) { cmBadge.innerText = 'DEMO'; cmBadge.className = 't-badge warn tnum'; }
   } else if (espOnline) {
     document.getElementById('connText').innerText = `Cloud Live • ${rSsid || 'WiFi'} ${staIp ? '• ' + staIp : ''}`;
-    if (wDot) { wDot.style.background = '#4ade80'; wDot.style.boxShadow = '0 0 8px #4ade80'; }
+    if (wDot) { wDot.style.background = '#4ade80'; wDot.style.color = '#4ade80'; wDot.style.boxShadow = '0 0 8px #4ade80'; }
     if (cmBadge) { cmBadge.innerText = hasAuthCredentials() ? 'AUTH LIVE' : 'OPEN LIVE'; cmBadge.className = 't-badge tnum'; }
   } else {
     const mins = Math.max(1, Math.floor(staleSec / 60));
     document.getElementById('connText').innerText = `ESP32 Offline (Last sync > ${staleSec < 60 ? staleSec + 's' : mins + 'm'})`;
-    if (wDot) { wDot.style.background = '#f59e0b'; wDot.style.boxShadow = '0 0 8px #f59e0b'; }
+    if (wDot) { wDot.style.background = '#f59e0b'; wDot.style.color = '#f59e0b'; wDot.style.boxShadow = '0 0 8px #f59e0b'; }
     if (cmBadge) { cmBadge.innerText = 'ESP32 STALE'; cmBadge.className = 't-badge warn tnum'; }
   }
 
@@ -1770,6 +1906,11 @@ function renderStatusData(d, isLiveSync) {
   document.getElementById('tagTemp').className = tOk ? 't-badge' : 't-badge warn';
   document.getElementById('tagHum').innerText = !hA ? 'No Sensor' : (hum <= hMistOn ? 'Dry' : (hum > humHigh ? 'Humid' : 'Perfect'));
   document.getElementById('tagHum').className = humOk ? 't-badge' : 't-badge warn';
+  const cPH = document.getElementById('cardPH'), cEC = document.getElementById('cardEC'), cTp = document.getElementById('cardTemp'), cHm = document.getElementById('cardHum');
+  if (cPH) cPH.classList.toggle('is-warn', !pOk);
+  if (cEC) cEC.classList.toggle('is-warn', !eOk);
+  if (cTp) cTp.classList.toggle('is-warn', !tOk);
+  if (cHm) cHm.classList.toggle('is-warn', !humOk);
 
   const iss = (!hW || !pOk ? 1 : 0) + (!hW || !eOk ? 1 : 0) + (!hA || !tOk ? 1 : 0) + (!hA || !humOk ? 1 : 0);
   const nb = document.getElementById('notifBadge');
