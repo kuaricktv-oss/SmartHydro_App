@@ -1,371 +1,267 @@
-name: Deploy SmartHydro Pro S3 Online PWA (Android)
+name: Build SmartHydro S3 Firmware (.bin)
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
-
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: false
+    inputs:
+      cdc_on_boot:
+        description: "USB CDC On Boot (default = UART/COM port, cdc = Native USB port)"
+        required: false
+        default: "default"
+        type: choice
+        options:
+          - default
+          - cdc
 
 jobs:
-  build_and_deploy_pwa:
-    name: Build & Deploy SmartHydro S3 Android PWA
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+
+    env:
+      ESP32_CORE_VERSION: "3.3.13"
+      AUDIO_LIB_TAG: "3.4.4"
+      SKETCH_NAME: "SmartHydro_v11_1_S3_DS3231_RTC"
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install SVG-to-PNG icon renderer (librsvg2-bin)
-        run: |
-          if ! command -v rsvg-convert >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq librsvg2-bin
-          fi
+      - name: Setup Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
 
-      - name: Stage SmartHydro HTML & auto-generate PWA manifest, Service Worker, and Android icons
-        shell: bash
+      - name: Cache ESP32 Core & Libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: ${{ runner.os }}-esp32-${{ env.ESP32_CORE_VERSION }}-audio-${{ env.AUDIO_LIB_TAG }}-v1
+          restore-keys: |
+            ${{ runner.os }}-esp32-${{ env.ESP32_CORE_VERSION }}-
+
+      - name: Install ESP32 Core (3.3.13) & ESP32-audioI2S (3.4.4)
         run: |
           set -euo pipefail
-          rm -rf _site
-          mkdir -p _site/icons
+          arduino-cli config init --overwrite
+          arduino-cli config set directories.user "$HOME/Arduino"
+          arduino-cli config add board_manager.additional_urls \
+            https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
 
-          # 1. Auto-locate SmartHydro HTML (works whether uploaded as SmartHydro_Online_App.html, index.html, or docs/index.html)
-          SRC_HTML=""
-          HAS_SPLIT_JS="0"
-          if [ -f "docs/index.html" ]; then
-            SRC_HTML="docs/index.html"
-            if [ -f "docs/app.js" ]; then
-              cp "docs/app.js" "_site/app.js"
-              HAS_SPLIT_JS="1"
-            fi
-          elif [ -f "index.html" ]; then
-            SRC_HTML="index.html"
-            if [ -f "app.js" ]; then
-              cp "app.js" "_site/app.js"
-              HAS_SPLIT_JS="1"
-            fi
-          elif [ -f "SmartHydro_Online_App.html" ]; then
-            SRC_HTML="SmartHydro_Online_App.html"
-          else
-            SRC_HTML="$(find . -maxdepth 3 -type f -iname '*SmartHydro*.html' ! -path './_site/*' ! -path './.git/*' | sort | head -n 1 || true)"
+          if ! arduino-cli core list | grep -Eq "^esp32:esp32[[:space:]]+${ESP32_CORE_VERSION}([[:space:]]|$)"; then
+            arduino-cli core install "esp32:esp32@${ESP32_CORE_VERSION}"
           fi
 
-          if [ -z "$SRC_HTML" ] || [ ! -f "$SRC_HTML" ]; then
-            echo "::error::Could not find SmartHydro_Online_App.html (or index.html / docs/index.html) in this repository! Please upload SmartHydro_Online_App.html to your GitHub repo root."
+          mkdir -p "$HOME/Arduino/libraries"
+          if [ ! -f "$HOME/Arduino/libraries/ESP32-audioI2S/src/Audio.h" ]; then
+            rm -rf "$HOME/Arduino/libraries/ESP32-audioI2S"
+            git clone --depth 1 --branch "${AUDIO_LIB_TAG}" \
+              https://github.com/schreibfaul1/ESP32-audioI2S.git \
+              "$HOME/Arduino/libraries/ESP32-audioI2S"
+          fi
+
+      - name: Prepare Sketch Folder & 16MB LittleFS+OTA Partition Table
+        run: |
+          set -euo pipefail
+
+          # Auto-detect the .ino file anywhere in the repo (even if uploaded directly to repo root)
+          INO_FILE=""
+          if [ -f "${SKETCH_NAME}.ino" ]; then
+            INO_FILE="${SKETCH_NAME}.ino"
+          else
+            INO_FILE=$(find . -maxdepth 3 -type f -name "*.ino" \
+              -not -path "./.git/*" \
+              -not -path "./sketch_build/*" \
+              -not -path "./build/*" \
+              | sort | head -n 1 || true)
+          fi
+
+          if [ -z "$INO_FILE" ]; then
+            echo "::error::Walang nahanap na .ino file sa repository! I-upload muna ang SmartHydro_v11_1_S3_DS3231_RTC.ino."
             exit 1
           fi
 
-          echo "Using HTML source: $SRC_HTML"
-          cp "$SRC_HTML" "_site/index.html"
-          touch "_site/.nojekyll"
+          echo "Found sketch: $INO_FILE"
+          STAGE_DIR="./sketch_build/${SKETCH_NAME}"
+          rm -rf ./sketch_build ./build ./release_bins
+          mkdir -p "$STAGE_DIR" ./build ./release_bins/separate_parts
 
-          # 2. Generate PWA Web App Manifest (Android Standalone App)
-          cat <<'EOF' > _site/manifest.json
-          {
-            "id": "./",
-            "name": "SmartHydro Pro S3 — Online Controller",
-            "short_name": "SmartHydro S3",
-            "description": "Online commercial hydroponics controller for ESP32-S3-N16R8 with real-time telemetry, relay override, AI dosing, crop calendar, and built-in pop-up notification blocker.",
-            "start_url": "./",
-            "scope": "./",
-            "display": "standalone",
-            "display_override": ["standalone", "minimal-ui"],
-            "orientation": "portrait-primary",
-            "background_color": "#020c06",
-            "theme_color": "#020c06",
-            "categories": ["utilities", "productivity", "lifestyle"],
-            "icons": [
-              {
-                "src": "./icons/icon-192.png",
-                "sizes": "192x192",
-                "type": "image/png",
-                "purpose": "any"
-              },
-              {
-                "src": "./icons/icon-512.png",
-                "sizes": "512x512",
-                "type": "image/png",
-                "purpose": "any"
-              },
-              {
-                "src": "./icons/icon-maskable-512.png",
-                "sizes": "512x512",
-                "type": "image/png",
-                "purpose": "maskable"
-              }
-            ],
-            "shortcuts": [
-              {
-                "name": "Dashboard",
-                "short_name": "Dashboard",
-                "url": "./#dash",
-                "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
-              },
-              {
-                "name": "Trends & AI",
-                "short_name": "Trends",
-                "url": "./#timers",
-                "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
-              },
-              {
-                "name": "Crop Calendar",
-                "short_name": "Calendar",
-                "url": "./#crop",
-                "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
-              },
-              {
-                "name": "Settings",
-                "short_name": "Settings",
-                "url": "./#net",
-                "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
-              }
-            ]
-          }
-          EOF
+          # Copy .ino into a folder matching its exact name (required by arduino-cli)
+          cp "$INO_FILE" "${STAGE_DIR}/${SKETCH_NAME}.ino"
 
-          # 3. Generate Offline App Shell + Strict Pop-up Notification Blocker Service Worker
-          APP_JS_ENTRY=""
-          if [ "$HAS_SPLIT_JS" = "1" ]; then
-            APP_JS_ENTRY="  './app.js',"
-          fi
+          # Copy any accompanying .h/.hpp/.cpp/.c files from the same directory if present
+          INO_DIR=$(dirname "$INO_FILE")
+          find "$INO_DIR" -maxdepth 1 -type f \( -name "*.h" -o -name "*.hpp" -o -name "*.cpp" -o -name "*.c" \) \
+            -exec cp {} "$STAGE_DIR/" \;
 
-          cat <<EOF > _site/sw.js
-          /* SmartHydro Pro v11.1 S3 — Offline App Shell + Strict Notification Blocker Service Worker */
-          const CACHE_NAME = 'smarthydro-s3-pwa-v11.1.2';
-          const APP_SHELL = [
-            './',
-            './index.html',
-          ${APP_JS_ENTRY}
-            './manifest.json',
-            './icons/icon-192.png',
-            './icons/icon-512.png',
-            './icons/icon-maskable-512.png'
-          ].filter(Boolean);
-
-          // Hard-block any Service Worker notification display (zero Android pop-up notifications)
-          try {
-            if (self.registration && typeof self.registration.showNotification === 'function') {
-              self.registration.showNotification = () => Promise.resolve();
-            }
-          } catch (_) {}
-
-          self.addEventListener('install', (event) => {
-            event.waitUntil(
-              caches.open(CACHE_NAME)
-                .then((cache) => cache.addAll(APP_SHELL))
-                .then(() => self.skipWaiting())
-            );
-          });
-
-          self.addEventListener('activate', (event) => {
-            event.waitUntil(
-              caches.keys()
-                .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
-                .then(() => self.clients.claim())
-            );
-          });
-
-          // Intentionally swallow any push events so zero system pop-up notifications ever appear
-          self.addEventListener('push', (event) => {
-            event.waitUntil(Promise.resolve());
-          });
-
-          self.addEventListener('notificationclick', (event) => {
-            if (event.notification) event.notification.close();
-          });
-
-          self.addEventListener('fetch', (event) => {
-            const req = event.request;
-            if (req.method !== 'GET') return;
-
-            const url = new URL(req.url);
-            // Never intercept Firebase Realtime DB or Google Auth requests
-            if (
-              url.hostname.includes('firebaseio.com') ||
-              url.hostname.includes('firebasedatabase.app') ||
-              url.hostname.includes('googleapis.com') ||
-              url.origin !== self.location.origin
-            ) {
-              return;
-            }
-
-            // Network-first with offline cache fallback for app shell
-            event.respondWith(
-              fetch(req)
-                .then((res) => {
-                  if (res && res.status === 200 && res.type === 'basic') {
-                    const clone = res.clone();
-                    caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
-                  }
-                  return res;
-                })
-                .catch(() => caches.match(req).then((hit) => hit || caches.match('./index.html')))
-            );
-          });
-          EOF
-
-          # 4. Generate Crisp Android App Icons (192x192, 512x512, 512x512 Maskable)
-          if [ -f "docs/icons/icon-192.png" ] && [ -f "docs/icons/icon-512.png" ] && [ -f "docs/icons/icon-maskable-512.png" ]; then
-            cp docs/icons/icon-*.png _site/icons/
+          # Use custom partitions.csv if provided in repo; otherwise generate verified 16MB Dual-OTA + LittleFS layout
+          if [ -f "${INO_DIR}/partitions.csv" ]; then
+            cp "${INO_DIR}/partitions.csv" "${STAGE_DIR}/partitions.csv"
+            echo "Using custom partitions.csv from ${INO_DIR}/partitions.csv"
+          elif [ -f "./partitions.csv" ]; then
+            cp "./partitions.csv" "${STAGE_DIR}/partitions.csv"
+            echo "Using custom partitions.csv from repo root"
           else
-            TMP_SVG_DIR="$(mktemp -d)"
-            cat <<'EOF' > "$TMP_SVG_DIR/icon.svg"
-          <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
-            <defs>
-              <radialGradient id="bg" cx="30%" cy="22%" r="82%">
-                <stop offset="0%" stop-color="#0d4a2b"/>
-                <stop offset="55%" stop-color="#052113"/>
-                <stop offset="100%" stop-color="#020c06"/>
-              </radialGradient>
-              <radialGradient id="glow" cx="50%" cy="46%" r="44%">
-                <stop offset="0%" stop-color="#22c55e" stop-opacity="0.34"/>
-                <stop offset="100%" stop-color="#22c55e" stop-opacity="0"/>
-              </radialGradient>
-              <linearGradient id="leafFill" x1="15%" y1="10%" x2="85%" y2="90%">
-                <stop offset="0%" stop-color="#4ade80"/>
-                <stop offset="52%" stop-color="#10b981"/>
-                <stop offset="100%" stop-color="#06b6d4"/>
-              </linearGradient>
-              <linearGradient id="dropFill" x1="20%" y1="0%" x2="80%" y2="100%">
-                <stop offset="0%" stop-color="#67e8f9"/>
-                <stop offset="100%" stop-color="#0284c7"/>
-              </linearGradient>
-            </defs>
-            <rect x="0" y="0" width="512" height="512" rx="112" ry="112" fill="url(#bg)"/>
-            <circle cx="256" cy="240" r="210" fill="url(#glow)"/>
-            <rect x="14" y="14" width="484" height="484" rx="102" ry="102" fill="none" stroke="#4ade80" stroke-opacity="0.45" stroke-width="8"/>
-            <g transform="translate(30.0,30.0) scale(0.8828)">
-              <path d="M356 84C224 84 114 168 114 318C114 388 164 434 234 434C388 434 428 282 428 122C428 100 410 84 388 84H356Z" fill="url(#leafFill)" fill-opacity="0.30" stroke="#4ade80" stroke-width="22" stroke-linejoin="round"/>
-              <path d="M116 402C182 320 264 256 376 172" stroke="#dcfce7" stroke-width="20" stroke-linecap="round"/>
-              <path d="M214 312L218 228M280 258L348 266" stroke="#bbf7d0" stroke-width="14" stroke-linecap="round" stroke-opacity="0.85"/>
-              <path d="M168 102C168 102 124 152 124 182C124 206 144 226 168 226C192 226 212 206 212 182C212 152 168 102 168 102Z" fill="url(#dropFill)" stroke="#e0f2fe" stroke-width="10"/>
-              <path d="M316 356A48 48 0 0 1 384 356" fill="none" stroke="#38bdf8" stroke-width="14" stroke-linecap="round"/>
-              <path d="M290 330A84 84 0 0 1 410 330" fill="none" stroke="#38bdf8" stroke-width="14" stroke-linecap="round" stroke-opacity="0.72"/>
-              <circle cx="350" cy="390" r="14" fill="#4ade80"/>
-            </g>
-          </svg>
+            cat << 'EOF' > "${STAGE_DIR}/partitions.csv"
+          # Name,   Type, SubType, Offset,   Size,     Flags
+          nvs,      data, nvs,     0x9000,   0x5000,
+          otadata,  data, ota,     0xe000,   0x2000,
+          app0,     app,  ota_0,   0x10000,  0x400000,
+          app1,     app,  ota_1,   0x410000, 0x400000,
+          spiffs,   data, spiffs,  0x810000, 0x7E0000,
+          coredump, data, coredump,0xFF0000, 0x10000,
           EOF
-
-            cat <<'EOF' > "$TMP_SVG_DIR/icon-maskable.svg"
-          <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
-            <defs>
-              <radialGradient id="bg" cx="30%" cy="22%" r="82%">
-                <stop offset="0%" stop-color="#0d4a2b"/>
-                <stop offset="55%" stop-color="#052113"/>
-                <stop offset="100%" stop-color="#020c06"/>
-              </radialGradient>
-              <radialGradient id="glow" cx="50%" cy="46%" r="44%">
-                <stop offset="0%" stop-color="#22c55e" stop-opacity="0.34"/>
-                <stop offset="100%" stop-color="#22c55e" stop-opacity="0"/>
-              </radialGradient>
-              <linearGradient id="leafFill" x1="15%" y1="10%" x2="85%" y2="90%">
-                <stop offset="0%" stop-color="#4ade80"/>
-                <stop offset="52%" stop-color="#10b981"/>
-                <stop offset="100%" stop-color="#06b6d4"/>
-              </linearGradient>
-              <linearGradient id="dropFill" x1="20%" y1="0%" x2="80%" y2="100%">
-                <stop offset="0%" stop-color="#67e8f9"/>
-                <stop offset="100%" stop-color="#0284c7"/>
-              </linearGradient>
-            </defs>
-            <rect x="0" y="0" width="512" height="512" rx="0" ry="0" fill="url(#bg)"/>
-            <circle cx="256" cy="240" r="210" fill="url(#glow)"/>
-            <g transform="translate(81.0,81.0) scale(0.6836)">
-              <path d="M356 84C224 84 114 168 114 318C114 388 164 434 234 434C388 434 428 282 428 122C428 100 410 84 388 84H356Z" fill="url(#leafFill)" fill-opacity="0.30" stroke="#4ade80" stroke-width="22" stroke-linejoin="round"/>
-              <path d="M116 402C182 320 264 256 376 172" stroke="#dcfce7" stroke-width="20" stroke-linecap="round"/>
-              <path d="M214 312L218 228M280 258L348 266" stroke="#bbf7d0" stroke-width="14" stroke-linecap="round" stroke-opacity="0.85"/>
-              <path d="M168 102C168 102 124 152 124 182C124 206 144 226 168 226C192 226 212 206 212 182C212 152 168 102 168 102Z" fill="url(#dropFill)" stroke="#e0f2fe" stroke-width="10"/>
-              <path d="M316 356A48 48 0 0 1 384 356" fill="none" stroke="#38bdf8" stroke-width="14" stroke-linecap="round"/>
-              <path d="M290 330A84 84 0 0 1 410 330" fill="none" stroke="#38bdf8" stroke-width="14" stroke-linecap="round" stroke-opacity="0.72"/>
-              <circle cx="350" cy="390" r="14" fill="#4ade80"/>
-            </g>
-          </svg>
-          EOF
-
-            if command -v rsvg-convert >/dev/null 2>&1; then
-              rsvg-convert -w 192 -h 192 "$TMP_SVG_DIR/icon.svg" -o _site/icons/icon-192.png
-              rsvg-convert -w 512 -h 512 "$TMP_SVG_DIR/icon.svg" -o _site/icons/icon-512.png
-              rsvg-convert -w 512 -h 512 "$TMP_SVG_DIR/icon-maskable.svg" -o _site/icons/icon-maskable-512.png
-            else
-              render_chrome_icon() {
-                local svg_file="$1" size="$2" out_png="$3"
-                local wrap_html="$TMP_SVG_DIR/wrap_${size}.html"
-                printf '<!DOCTYPE html><html><head><style>*{margin:0;padding:0}html,body{width:%spx;height:%spx;overflow:hidden;background:transparent}svg{width:%spx;height:%spx;display:block}</style></head><body>' "$size" "$size" "$size" "$size" > "$wrap_html"
-                cat "$svg_file" >> "$wrap_html"
-                printf '</body></html>' >> "$wrap_html"
-                google-chrome --headless=new --no-sandbox --disable-gpu --hide-scrollbars --default-background-color=00000000 --window-size="${size},${size}" --screenshot="$out_png" "file://${wrap_html}"
-              }
-              render_chrome_icon "$TMP_SVG_DIR/icon.svg" 192 "_site/icons/icon-192.png"
-              render_chrome_icon "$TMP_SVG_DIR/icon.svg" 512 "_site/icons/icon-512.png"
-              render_chrome_icon "$TMP_SVG_DIR/icon-maskable.svg" 512 "_site/icons/icon-maskable-512.png"
-            fi
-            rm -rf "$TMP_SVG_DIR"
+            echo "Generated 16MB Dual-OTA (4MB x2) + LittleFS (7.875MB) partitions.csv"
           fi
 
-      - name: Verify generated PWA bundle
-        shell: bash
+          cp "${STAGE_DIR}/partitions.csv" ./release_bins/separate_parts/partitions.csv
+
+      - name: Compile Firmware for ESP32-S3-N16R8
+        env:
+          CDC_MODE: ${{ inputs.cdc_on_boot || 'default' }}
         run: |
           set -euo pipefail
-          node --check _site/sw.js
-          if [ -f "_site/app.js" ]; then
-            node --check _site/app.js
+          FQBN="esp32:esp32:esp32s3:FlashSize=16M,FlashMode=qio,PSRAM=opi,PartitionScheme=custom,CDCOnBoot=${CDC_MODE}"
+          echo "Compiling with FQBN: $FQBN"
+
+          arduino-cli compile \
+            --fqbn "$FQBN" \
+            --warnings default \
+            --output-dir ./build \
+            "./sketch_build/${SKETCH_NAME}"
+
+      - name: Build Compact Merged .bin (0x0) & OTA .bin (0x10000)
+        run: |
+          set -euo pipefail
+
+          BOOT_BIN="./build/${SKETCH_NAME}.ino.bootloader.bin"
+          PART_BIN="./build/${SKETCH_NAME}.ino.partitions.bin"
+          APP_BIN="./build/${SKETCH_NAME}.ino.bin"
+          BOOT_APP0="./build/boot_app0.bin"
+
+          if [ ! -f "$BOOT_APP0" ]; then
+            BOOT_APP0=$(find "$HOME/.arduino15/packages/esp32" -type f -name "boot_app0.bin" 2>/dev/null | head -n 1 || true)
           fi
-          python3 - <<'PY'
-          import json, pathlib, struct
 
-          site = pathlib.Path('_site')
-          idx = site / 'index.html'
-          assert idx.exists() and idx.stat().st_size > 50000, f'index.html missing or too small ({idx.stat().st_size if idx.exists() else 0} bytes)'
-          html_text = idx.read_text(encoding='utf-8')
-          assert 'SmartHydro' in html_text, 'index.html does not look like SmartHydro app'
+          for f in "$BOOT_BIN" "$PART_BIN" "$BOOT_APP0" "$APP_BIN"; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Missing build output: $f"
+              ls -la ./build
+              exit 1
+            fi
+          done
 
-          manifest = json.loads((site / 'manifest.json').read_text(encoding='utf-8'))
-          assert manifest.get('display') == 'standalone', 'manifest display must be standalone'
-          for icon in manifest['icons']:
-              p = site / icon['src'].lstrip('./')
-              assert p.exists(), f'Missing icon: {p}'
-              raw = p.read_bytes()
-              assert raw[:8] == b'\x89PNG\r\n\x1a\n', f'Invalid PNG header: {p}'
-              w, h = struct.unpack('>II', raw[16:24])
-              ew, eh = map(int, icon['sizes'].split('x'))
-              assert (w, h) == (ew, eh), f'Icon {p} size {w}x{h} != {ew}x{eh}'
-              print(f'  OK {p} ({w}x{h}, {len(raw):,} bytes)')
+          # Locate esptool bundled with ESP32 Arduino Core (fallback to pip esptool if needed)
+          ESPTOOL=$(find "$HOME/.arduino15/packages/esp32" -type f \( -name "esptool" -o -name "esptool.py" \) -perm -u+x 2>/dev/null | head -n 1 || true)
+          if [ -z "$ESPTOOL" ]; then
+            ESPTOOL=$(find "$HOME/.arduino15/packages/esp32" -type f -name "esptool.py" 2>/dev/null | head -n 1 || true)
+          fi
 
-          print(f'PWA verification PASSED! index.html = {idx.stat().st_size:,} bytes')
+          if [ -n "$ESPTOOL" ]; then
+            echo "Using bundled esptool: $ESPTOOL"
+            if [[ "$ESPTOOL" == *.py ]]; then
+              CMD=(python3 "$ESPTOOL")
+            else
+              CMD=("$ESPTOOL")
+            fi
+          else
+            echo "Installing esptool via pip..."
+            python3 -m pip install --quiet esptool
+            CMD=(python3 -m esptool)
+          fi
+
+          MERGED_OUT="./release_bins/SmartHydro_S3_N16R8_MERGED_0x0.bin"
+          OTA_OUT="./release_bins/SmartHydro_S3_N16R8_OTA_APP_0x10000.bin"
+
+          # Create compact (unpadded) all-in-one merged .bin (~1.8MB) for fast esp32_flash flashing at 0x0
+          if ! "${CMD[@]}" --chip esp32s3 merge-bin \
+            -o "$MERGED_OUT" \
+            --flash-mode keep --flash-freq keep --flash-size keep \
+            0x0 "$BOOT_BIN" \
+            0x8000 "$PART_BIN" \
+            0xe000 "$BOOT_APP0" \
+            0x10000 "$APP_BIN"; then
+            "${CMD[@]}" --chip esp32s3 merge_bin \
+              -o "$MERGED_OUT" \
+              --flash_mode keep --flash_freq keep --flash_size keep \
+              0x0 "$BOOT_BIN" \
+              0x8000 "$PART_BIN" \
+              0xe000 "$BOOT_APP0" \
+              0x10000 "$APP_BIN"
+          fi
+
+          cp "$APP_BIN" "$OTA_OUT"
+          cp "$BOOT_BIN" "./release_bins/separate_parts/0x0000_bootloader.bin"
+          cp "$PART_BIN" "./release_bins/separate_parts/0x8000_partitions.bin"
+          cp "$BOOT_APP0" "./release_bins/separate_parts/0xe000_boot_app0.bin"
+          cp "$APP_BIN" "./release_bins/separate_parts/0x10000_firmware.bin"
+
+          # Sanity-check ESP32-S3 image magic byte (0xE9) & 4MB OTA slot limit
+          python3 - << 'PY'
+          import os, sys
+
+          merged = "./release_bins/SmartHydro_S3_N16R8_MERGED_0x0.bin"
+          ota = "./release_bins/SmartHydro_S3_N16R8_OTA_APP_0x10000.bin"
+
+          for path in (merged, ota):
+              with open(path, "rb") as f:
+                  magic = f.read(1)
+              if magic != b"\xe9":
+                  print(f"ERROR: {path} invalid ESP32 magic byte: {magic!r}")
+                  sys.exit(1)
+
+          app_size = os.path.getsize(ota)
+          merged_size = os.path.getsize(merged)
+          max_slot = 0x400000  # 4 MB OTA partition
+          if app_size >= max_slot:
+              print(f"ERROR: App binary ({app_size} B) exceeds 4MB OTA slot ({max_slot} B)!")
+              sys.exit(1)
+
+          print(f"OK! MERGED (0x0):     {merged_size:,} bytes ({merged_size/1024/1024:.2f} MB)")
+          print(f"OK! OTA APP (0x10000): {app_size:,} bytes ({app_size/1024/1024:.2f} MB / 4.00 MB max)")
           PY
 
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
+          cat << 'EOF' > ./release_bins/README_FLASH_GUIDE.txt
+          SmartHydro PRO v11.1 S3 (ESP32-S3-N16R8) - Flashing Guide
+          ==========================================================
 
-      - name: Upload GitHub Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: ./_site
+          1) FIRST-TIME FLASH gamit ang esp32_flash app (USB-OTG / PC):
+             - File:    SmartHydro_S3_N16R8_MERGED_0x0.bin
+             - Address: 0x0   (IMPORTANT: 0x0 para sa ESP32-S3, HUWAG 0x1000!)
+             - Chip:    ESP32-S3
+             - Baud:    460800 (o 115200 kung nag-e-error sa OTG cable)
 
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          2) FUTURE UPDATES gamit ang Web Dashboard OTA (hindi mabubura settings/MP3s):
+             - File:    SmartHydro_S3_N16R8_OTA_APP_0x10000.bin
+             - I-upload sa SmartHydro Web Dashboard -> Firmware OTA Update
+             - (O manual flash sa esp32_flash app gamit address 0x10000)
 
-      - name: Print Android Install Link
-        if: always() && steps.deployment.outputs.page_url != ''
-        run: |
+          3) MANUAL 4-FILE FLASH (nasa separate_parts/ folder):
+             - 0x0000_bootloader.bin -> 0x0
+             - 0x8000_partitions.bin -> 0x8000
+             - 0xe000_boot_app0.bin  -> 0xe000
+             - 0x10000_firmware.bin  -> 0x10000
+
+          Built-in Board Settings:
+          - ESP32-S3-N16R8 (16MB QIO 80MHz Flash + 8MB OPI PSRAM)
+          - Partitions: 4MB app0 (OTA) + 4MB app1 (OTA) + 7.875MB LittleFS (/voice/*.mp3)
+          EOF
+
           {
-            echo '## SmartHydro Pro S3 Online PWA Deployed!'
-            echo ''
-            echo "**Open this link in Android Chrome:** ${{ steps.deployment.outputs.page_url }}"
-            echo ''
-            echo '1. Tap **Install as Android App** (or Chrome `⋮` menu -> **Add to Home screen / Install app**).'
-            echo '2. Complete **One-Time Cloud Setup** once (Firebase API Key, DB URL, Device ID, Email & Password).'
-            echo '3. Every app launch after that shows **Admin Login** (default: `admin` / `admin123`).'
+            echo "### SmartHydro PRO v11.1 S3 — Build Complete"
+            echo ""
+            echo "| File | Flash Address | Gamit |"
+            echo "|------|---------------|-------|"
+            echo "| \`SmartHydro_S3_N16R8_MERGED_0x0.bin\` | **\`0x0\`** | **esp32_flash app** (1-file all-in-one, first-time flash) |"
+            echo "| \`SmartHydro_S3_N16R8_OTA_APP_0x10000.bin\` | **\`0x10000\`** / Web OTA | **Web Dashboard OTA** (keeps Wi-Fi, calibration & MP3s) |"
+            echo ""
+            ls -lh ./release_bins/*.bin
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Ready-to-Flash .bin Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartHydro-v11.1-S3-N16R8-BIN
+          path: ./release_bins/
+          retention-days: 90
