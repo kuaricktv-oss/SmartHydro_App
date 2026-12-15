@@ -1,12 +1,14 @@
 // ===================== START OF PART 1 OF 7 =====================
 /*
 ============================================================================
-SmartHydro PRO v11.1 S3 - COMMERCIAL MULTI-UNIT EDITION (ESP32-S3-N16R8)
+SmartHydro PRO v11.2 S3 - COMMERCIAL HARDWARE-SAFE EDITION (ESP32-S3-N16R8)
 Updated Build: Editable Fan Temp (29C->27C) + Dry Humidity Mist (35%->55%)
                + Digital Climate Gauges + Animated Web UI + Anti-Drop 24/7 AP + Offline Voice MP3
                + Hardware-Locked Offline License Key System
                + Native I2C DS3231 RTC (Manila UTC+8 Offline & Restart Accuracy)
-               + Test-Box Auto-Pump Flow Sync & Manual-OFF Dry-Run Protection
+               + Test-Box Auto-Pump Flow Sync, 10s Valve-First Probe Delay & Live Badges
+               + 13 Real Animated SVG Switch Icons (Zero-Flicker Steady UI)
+               + Hardware-Safe v11.2.0: 10-Min Manual Valve Coil Cutoff + Optional GPIO 4 NC Float Switch
 ============================================================================
 */
 
@@ -126,12 +128,16 @@ bool prevStaConnected = false;
 #define PIN_RES_PUMP 10           // Reservoir Irrigation Pump Relay Pin
 #define PIN_VALVE 11              // DC12V Normally Open Solenoid Valve Diverter Pin
 #define PIN_AQI 1                 // MQ-135 Analog Fallback (ADC1_CH0, safe w/ Wi-Fi)
+#define PIN_FLOAT_SW 4            // Optional Reservoir Low-Water Float Switch (INPUT_PULLUP, NC Fail-Safe: LOW=Water OK, HIGH=Low Water/Open)
+#define FLOAT_DEBOUNCE_LOW_MS 3000UL  // 3s continuous LOW water before safety halt (ignores ripples)
+#define FLOAT_DEBOUNCE_OK_MS  5000UL  // 5s continuous WATER OK before auto-resuming
 
-// Optional MOSFET Hardware Power-Cut Pins for EC & pH Boards
+// Optional MOSFET / DPDT Relay Hardware Power-Cut Pins for EC & pH Boards
+// (Leave -1 if using Gravity Analog Signal Isolator — recommended commercial setup!)
 #define PIN_PWR_EC -1
 #define PIN_PWR_PH -1
-#define PROBE_PWR_ON HIGH         // Logic-level N-MOSFET: HIGH = ON
-#define PROBE_PWR_OFF LOW         // Logic-level N-MOSFET: LOW = OFF
+#define PROBE_PWR_ON HIGH         // Logic-level N-MOSFET / Relay Trigger: HIGH = ON
+#define PROBE_PWR_OFF LOW         // Logic-level N-MOSFET / Relay Trigger: LOW = OFF
 
 // MAX98357A I2S Amplifier Pins (Natural Human Voice Speaker)
 #define PIN_I2S_BCLK 40
@@ -210,16 +216,22 @@ int tgIntervalMin = 20;
 
 // Hourly Solenoid Valve & Sequential EC -> pH Test Settings
 int valveIntervalMin = 60;
-int valveDelaySec = 8;
+int valveDelaySec = 10;
 int valveTestSec = 30;
 int maxDoseCycles = 5;
+int manualValveMaxMin = 10;         // Auto-shutoff Manual Valve after 10 min (protects 12V coil from overheating)
 
-// Reservoir Pump Schedule Settings
+// Reservoir Pump Schedule & Optional Low-Water Float Switch Safety (GPIO 4)
 int resOnMin = 30;
 int resOffMin = 10;
 int resContStartMin = 9 * 60 + 30;  // 09:30 AM
 int resContEndMin = 15 * 60 + 30;   // 03:30 PM
 bool resPumpForceOff = false;
+bool enableFloatSwitch = false;     // Default OFF until physical NC Float Switch is wired to GPIO 4 + GND
+bool floatPinLowRaw = false;        // Instant GPIO 4 reading (true = OPEN / Low Water) for live bench test
+bool lowWaterFault = false;         // Debounced active Low-Water Safety Halt
+unsigned long floatLowSinceMs = 0;
+unsigned long floatOkSinceMs = 0;
 
 bool stateMist = false, stateMixer = false, stateNutA = false, stateNutB = false;
 bool statePhUp = false, statePhDown = false, stateFan = false, stateResPump = false;
@@ -237,6 +249,8 @@ enum TestPhase { PHASE_EC, PHASE_PH };
 TestPhase currentTestPhase = PHASE_EC;
 
 bool manualValveOvr = false;
+unsigned long manualValveStartMs = 0;
+int manualValveRemSec = 0;          // Countdown remaining until manual valve coil overheat auto-shutoff
 bool valveSessionActive = false;
 bool manualTestRequested = false;
 bool hasValidValveReading = false;
@@ -442,6 +456,7 @@ float computeBasePH();
 float computeBaseEC_mS();
 void recalculateFromCurrentVolts(bool forceWaterUpdate = false);
 void readAllSensors(bool forceWaterUpdate = false);
+void updateFloatSwitchSafety(unsigned long now);
 void updateReservoirPumpEngine(unsigned long now);
 void runAutomationEngine();
 void cloudTaskLoop(void * parameter);
@@ -1336,6 +1351,7 @@ void stopDosingAndValve() {
   setRelay(PIN_VALVE, stateValve, false);
   setProbePower(false, false);
   manualValveOvr = false;
+  manualValveRemSec = 0;
   valveSessionActive = false;
   manualTestRequested = false;
   ecDoseCycleCount = 0;
@@ -1360,6 +1376,7 @@ void stopAllPumps(bool forceResOff) {
   setProbePower(false, false);
   if (forceResOff) resPumpForceOff = true;
   manualValveOvr = false;
+  manualValveRemSec = 0;
   valveSessionActive = false;
   manualTestRequested = false;
   ecDoseCycleCount = 0;
@@ -1636,6 +1653,13 @@ String triggerSmartOverride(String p) {
     return "OK";
   }
 
+  // Hardware Float Switch Safety Interlock: block all water-dependent relays during LOW WATER fault (Exhaust Fan still allowed!)
+  if (lowWaterFault && p != "fan") {
+    String msg = "LOW WATER HALT: Refill reservoir tank first (GPIO 4 Float Switch tripped)!";
+    setAlertTextSafe("⚠️ " + msg);
+    return "ERR:" + msg;
+  }
+
   if (p == "respump") {
     bool flowLocked = (doserState == VALVE_PRE_DELAY || doserState == TESTING_EC || doserState == EC_TO_PH_PAUSE || doserState == TESTING_PH || manualValveOvr);
     if (flowLocked) {
@@ -1676,6 +1700,7 @@ String triggerSmartOverride(String p) {
     }
     if (stateValve) {
       manualValveOvr = false;
+      manualValveRemSec = 0;
       setRelay(PIN_VALVE, stateValve, false);
       setProbePower(false, false);
       updateReservoirPumpEngine(now);
@@ -1683,13 +1708,14 @@ String triggerSmartOverride(String p) {
       setAlertTextSafe("Solenoid Valve: OFF (Main Supply Open / Auto Test Ready).");
     } else {
       manualValveOvr = true;
+      manualValveStartMs = now;
+      manualValveRemSec = constrain(manualValveMaxMin, 1, 30) * 60;
+      setProbePower(false, false);
       setRelay(PIN_VALVE, stateValve, true);
       if (!stateResPump) setRelay(PIN_RES_PUMP, stateResPump, true);
       updateReservoirPumpEngine(now);
-      setProbePower(true, true);
-      forceSensorRefresh = true;
       queueVoiceAlert("/voice/valve_on.mp3", "Solenoid valve is on. Diverting water to the test box.");
-      setAlertTextSafe("Solenoid Valve: Manual ON (Reservoir Pump Auto-ON -> Test Box).");
+      setAlertTextSafe("Solenoid Valve: Manual ON — Filling Test Box (" + String(valveDelaySec) + "s), Auto-OFF in " + String(manualValveMaxMin) + "m.");
     }
     return "OK";
   }
@@ -2109,6 +2135,8 @@ void syncWithCloud() {
           if (bVal != -1) { enableAutoEC = (bVal == 1); pendingSaveSettings = true; }
           bVal = extractJsonBool(cmd, "\"enVoice\":");
           if (bVal != -1) { enableVoiceAlert = (bVal == 1); pendingSaveSettings = true; }
+          bVal = extractJsonBool(cmd, "\"enFloatSw\":");
+          if (bVal != -1) { enableFloatSwitch = (bVal == 1); pendingSaveSettings = true; }
 
           bVal = extractJsonBool(cmd, "\"simMode\":");
           if (bVal == 1) {
@@ -2148,6 +2176,7 @@ void syncWithCloud() {
             valveDelaySec = constrain((int)extractJsonFloat(cmd, "\"valveDelSec\":", valveDelaySec), 1, 300);
             valveTestSec = constrain((int)extractJsonFloat(cmd, "\"valveTstSec\":", valveTestSec), 5, 600);
             maxDoseCycles = constrain((int)extractJsonFloat(cmd, "\"maxCycles\":", maxDoseCycles), 1, 20);
+            manualValveMaxMin = constrain((int)extractJsonFloat(cmd, "\"valveMaxMin\":", manualValveMaxMin), 1, 30);
 
             resOnMin = constrain((int)extractJsonFloat(cmd, "\"resOnMin\":", resOnMin), 1, 720);
             resOffMin = constrain((int)extractJsonFloat(cmd, "\"resOffMin\":", resOffMin), 1, 720);
@@ -2285,8 +2314,8 @@ void syncWithCloud() {
     json += "\"calTempMin\":" + fmtJsonFloat(calTempMin, 1, -40.0f) + ",\"calTempMax\":" + fmtJsonFloat(calTempMax, 1, 80.0f) + ",";
     json += "\"resOnMin\":" + String(resOnMin) + ",\"resOffMin\":" + String(resOffMin) + ",\"resStart\":\"" + formatMinOfDay24(resContStartMin) + "\",\"resEnd\":\"" + formatMinOfDay24(resContEndMin) + "\",";
     json += "\"resForceOff\":" + String(resPumpForceOff ? "true" : "false") + ",\"resStatus\":\"" + escapeJson(rsCopy) + "\",";
-    json += "\"valveIntMin\":" + String(valveIntervalMin) + ",\"valveDelSec\":" + String(valveDelaySec) + ",\"valveTstSec\":" + String(valveTestSec) + ",\"maxCycles\":" + String(maxDoseCycles) + ",\"nextTestMin\":" + String(nextTestRemMin) + ",\"valveCycle\":" + String(activeCycleDisp) + ",";
-    json += "\"autoMode\":true,\"enAutoPH\":" + String(enableAutoPH ? "true" : "false") + ",\"enAutoEC\":" + String(enableAutoEC ? "true" : "false") + ",\"enVoice\":" + String(enableVoiceAlert ? "true" : "false") + ",";
+    json += "\"valveIntMin\":" + String(valveIntervalMin) + ",\"valveDelSec\":" + String(valveDelaySec) + ",\"valveTstSec\":" + String(valveTestSec) + ",\"maxCycles\":" + String(maxDoseCycles) + ",\"valveMaxMin\":" + String(manualValveMaxMin) + ",\"valveRemSec\":" + String(manualValveRemSec) + ",\"nextTestMin\":" + String(nextTestRemMin) + ",\"valveCycle\":" + String(activeCycleDisp) + ",";
+    json += "\"autoMode\":true,\"enAutoPH\":" + String(enableAutoPH ? "true" : "false") + ",\"enAutoEC\":" + String(enableAutoEC ? "true" : "false") + ",\"enVoice\":" + String(enableVoiceAlert ? "true" : "false") + ",\"enFloatSw\":" + String(enableFloatSwitch ? "true" : "false") + ",\"lowWater\":" + String(lowWaterFault ? "true" : "false") + ",\"floatRawLow\":" + String(floatPinLowRaw ? "true" : "false") + ",";
     json += "\"locked\":" + String(isDoserLocked() ? "true" : "false") + ",\"remSec\":" + String(doserRemSec) + ",";
     json += "\"stateText\":\"" + escapeJson(stCopy) + "\",\"alert\":\"" + escapeJson(alCopy) + "\",\"uptime\":" + String(millis() / 1000UL) + ",";
     json += "\"ecMin\":" + fmtJsonFloat(targetECMin, 2, 1.2f) + ",\"ecMax\":" + fmtJsonFloat(targetECMax, 2, 1.5f) + ",\"phMin\":" + fmtJsonFloat(targetPHMin, 2, 5.5f) + ",\"phMax\":" + fmtJsonFloat(targetPHMax, 2, 6.5f) + ",";
@@ -2434,15 +2463,17 @@ void loadSettings() {
   tgIntervalMin = constrain(prefs.getInt("tgIntMin", 20), 1, 1440);
 
   valveIntervalMin = constrain(prefs.getInt("valIntMin", 60), 1, 1440);
-  valveDelaySec = constrain(prefs.getInt("valDelSec", 8), 1, 300);
+  valveDelaySec = constrain(prefs.getInt("valDelSec", 10), 1, 300);
   valveTestSec = constrain(prefs.getInt("valTstSec", 30), 5, 600);
   maxDoseCycles = constrain(prefs.getInt("maxCycles", 5), 1, 20);
+  manualValveMaxMin = constrain(prefs.getInt("valMaxMin", 10), 1, 30);
 
   resOnMin = constrain(prefs.getInt("resOnMin", 30), 1, 720);
   resOffMin = constrain(prefs.getInt("resOffMin", 10), 1, 720);
   resContStartMin = constrain(prefs.getInt("resStart", 9 * 60 + 30), 0, 1439);
   resContEndMin = constrain(prefs.getInt("resEnd", 15 * 60 + 30), 0, 1439);
   resPumpForceOff = prefs.getBool("resForceOff", false);
+  enableFloatSwitch = prefs.getBool("enFloatSw", false);
 
   TELEGRAM_BOT_TOKEN = prefs.getString("tgToken", ""); TELEGRAM_BOT_TOKEN.trim();
   TELEGRAM_CHAT_ID = prefs.getString("tgChat", "");    TELEGRAM_CHAT_ID.trim();
@@ -2536,11 +2567,13 @@ bool saveSettings() {
       prefs.putInt("valDelSec", valveDelaySec);
       prefs.putInt("valTstSec", valveTestSec);
       prefs.putInt("maxCycles", maxDoseCycles);
+      prefs.putInt("valMaxMin", manualValveMaxMin);
       prefs.putInt("resOnMin", resOnMin);
       prefs.putInt("resOffMin", resOffMin);
       prefs.putInt("resStart", resContStartMin);
       prefs.putInt("resEnd", resContEndMin);
       prefs.putBool("resForceOff", resPumpForceOff);
+      prefs.putBool("enFloatSw", enableFloatSwitch);
       prefs.putString("tgToken", sTgToken);
       prefs.putString("tgChat", sTgChat);
       prefs.putString("fbUrl", sFbUrl);
@@ -2653,7 +2686,8 @@ void recalculateFromCurrentVolts(bool forceWaterUpdate) {
     return;
   }
 
-  bool shouldUpdateWater = forceWaterUpdate || stateValve || SIMULATE_SENSORS || !hasValidValveReading;
+  bool manualValveFilling = manualValveOvr && (!ecProbeActive && !phProbeActive);
+  bool shouldUpdateWater = !manualValveFilling && (forceWaterUpdate || stateValve || SIMULATE_SENSORS || !hasValidValveReading);
   // Strict isolation during sequential test session: NEVER update EC and pH at the same time
   bool allowPHUpdate = valveSessionActive ? (doserState == TESTING_PH) : shouldUpdateWater;
   bool allowECUpdate = valveSessionActive ? (doserState == TESTING_EC) : shouldUpdateWater;
@@ -2686,8 +2720,9 @@ static float readAdsChannelFiltered(uint8_t addr, uint8_t ch) {
 }
 
 void readAllSensors(bool forceWaterUpdate) {
-  bool readPHNow = valveSessionActive ? (doserState == TESTING_PH) : true;
-  bool readECNow = valveSessionActive ? (doserState == TESTING_EC) : true;
+  bool manualValveFilling = manualValveOvr && (!ecProbeActive && !phProbeActive);
+  bool readPHNow = valveSessionActive ? (doserState == TESTING_PH) : !manualValveFilling;
+  bool readECNow = valveSessionActive ? (doserState == TESTING_EC) : !manualValveFilling;
 
   if (SIMULATE_SENSORS) {
     climateConnected = true;
@@ -2826,7 +2861,9 @@ void updateLCDDisplay() {
            stateFan ? "ON" : "OF");
 
   String stCopy = "AUTO AI READY";
-  if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(30)) == pdTRUE) {
+  if (lowWaterFault) {
+    stCopy = "LOW WATER! REFILL!";
+  } else if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(30)) == pdTRUE) {
     stCopy = systemStateText;
     xSemaphoreGive(stateMutex);
   }
@@ -3014,12 +3051,68 @@ void processPendingCloudActions() {
   }
 }
 
+// ===================== 6B-0. OPTIONAL LOW-WATER FLOAT SWITCH SAFETY INTERLOCK (GPIO 4, NC FAIL-SAFE) ========================
+void updateFloatSwitchSafety(unsigned long now) {
+  // Always read physical GPIO 4 (INPUT_PULLUP) so user can bench-test wiring BEFORE enabling cutoff!
+  // NC Fail-Safe wiring: submerged/OK = closed to GND (LOW); low water or broken wire = open (HIGH).
+  floatPinLowRaw = (digitalRead(PIN_FLOAT_SW) == HIGH);
+
+  if (!enableFloatSwitch || SIMULATE_SENSORS) {
+    floatLowSinceMs = 0;
+    floatOkSinceMs = 0;
+    if (lowWaterFault) {
+      lowWaterFault = false;
+      updateReservoirPumpEngine(now);
+      setAlertTextSafe("Float Switch Safety disabled/simulated — Low-Water Halt cleared.");
+    }
+    return;
+  }
+
+  if (floatPinLowRaw) {
+    floatOkSinceMs = 0;
+    if (!lowWaterFault) {
+      if (floatLowSinceMs == 0) {
+        floatLowSinceMs = now;
+      } else if (now - floatLowSinceMs >= FLOAT_DEBOUNCE_LOW_MS) {
+        lowWaterFault = true;
+        stopDosingAndValve();
+        setRelay(PIN_RES_PUMP, stateResPump, false);
+        setRelay(PIN_MIST, stateMist, false);
+        ovrMistMode = OVR_NONE;
+        mistState = MIST_IDLE;
+        setStateTextSafe("LOW WATER HALT");
+        setAlertTextSafe("⚠️ LOW WATER TANK! Pumps, Valve & Dosing halted — Refill Reservoir!");
+        queueVoiceAlert("/voice/low_water.mp3", "Warning. Reservoir water level is critically low. All water pumps and dosing have been stopped. Please refill tank.");
+        queueTelegramAlert("🚨 LOW WATER SAFETY HALT:\nReservoir Float Switch (GPIO 4) detected LOW WATER! Reservoir Pump, Mixer, Valve, Misting & Auto Dosing halted to prevent dry-run damage. Refill tank to auto-resume.");
+      }
+    }
+  } else {
+    floatLowSinceMs = 0;
+    if (lowWaterFault) {
+      if (floatOkSinceMs == 0) {
+        floatOkSinceMs = now;
+      } else if (now - floatOkSinceMs >= FLOAT_DEBOUNCE_OK_MS) {
+        lowWaterFault = false;
+        floatOkSinceMs = 0;
+        updateReservoirPumpEngine(now);
+        setAlertTextSafe("✅ Reservoir Water Level Restored — Auto AI Resumed.");
+        queueVoiceAlert("/voice/water_ok.mp3", "Reservoir water level restored. Resuming normal operation.");
+        queueTelegramAlert("✅ WATER LEVEL RESTORED:\nReservoir Float Switch is back to NORMAL. Pumps and Auto AI resumed.");
+      }
+    }
+  }
+}
+
 // ===================== 6B. RESERVOIR PUMP SCHEDULER & NO-VALVE DIVERTER SYNC ========================
 void updateReservoirPumpEngine(unsigned long now) {
   String newStatus = "";
 
   bool autoTestNeedsFlow = (doserState == VALVE_PRE_DELAY || doserState == TESTING_EC || doserState == EC_TO_PH_PAUSE || doserState == TESTING_PH);
-  if (autoTestNeedsFlow || manualValveOvr) {
+  if (lowWaterFault) {
+    if (stateResPump) setRelay(PIN_RES_PUMP, stateResPump, false);
+    resPumpRemSec = 0;
+    newStatus = "LOW WATER HALT";
+  } else if (autoTestNeedsFlow || manualValveOvr) {
     if (!stateResPump) setRelay(PIN_RES_PUMP, stateResPump, true);
     resPumpRemSec = autoTestNeedsFlow ? doserRemSec : 0;
     newStatus = autoTestNeedsFlow ? "TEST FLOW (VALVE DIVERT)" : "MANUAL VALVE FLOW";
@@ -3096,6 +3189,7 @@ void runAutomationEngine() {
     return;
   }
 
+  updateFloatSwitchSafety(now);
   updateReservoirPumpEngine(now);
 
   unsigned long intervalMs = (unsigned long)max(1, valveIntervalMin) * 60000UL;
@@ -3146,7 +3240,11 @@ void runAutomationEngine() {
     }
 
     // 2) MISTING PUMP: Editable Dry -> Perfect Humidity (Default: ON <= 35% RH, OFF >= 55% RH)
-    if (ovrMistMode == OVR_NONE) {
+    if (lowWaterFault) {
+      if (stateMist) setRelay(PIN_MIST, stateMist, false);
+      mistState = MIST_IDLE;
+      ovrMistMode = OVR_NONE;
+    } else if (ovrMistMode == OVR_NONE) {
       if (currentHum >= 2.0f && currentHum <= humMistOn) {
         if (!stateMist) {
           setRelay(PIN_MIST, stateMist, true);
@@ -3183,18 +3281,62 @@ void runAutomationEngine() {
     }
   }
 
+  // Hardware Float Switch Low-Water Fault: keep Exhaust Fan climate protection active, halt ALL water dosing/valve/testing!
+  if (lowWaterFault) {
+    if (valveSessionActive || manualValveOvr || doserState != DOSER_IDLE || stateValve || stateMixer || stateNutA || stateNutB || statePhUp || statePhDown) {
+      stopDosingAndValve();
+    }
+    if (stateResPump) setRelay(PIN_RES_PUMP, stateResPump, false);
+    if (stateMist) { setRelay(PIN_MIST, stateMist, false); mistState = MIST_IDLE; }
+    setStateTextSafe("LOW WATER HALT");
+    return;
+  }
+
   switch (doserState) {
     case DOSER_IDLE: {
       doserRemSec = 0;
       if (!manualValveOvr && stateValve) setRelay(PIN_VALVE, stateValve, false);
       if (!manualValveOvr && (ecProbeActive || phProbeActive)) setProbePower(false, false);
+      if (!manualValveOvr) manualValveRemSec = 0;
 
       if (!ads1Connected && !climateConnected && !SIMULATE_SENSORS) {
         setStateTextSafe("NO SENSORS");
         break;
       }
 
-      if (manualValveOvr) setStateTextSafe("VALVE DIVERT ON");
+      if (manualValveOvr) {
+        unsigned long mvElapsed = (now - manualValveStartMs) / 1000UL;
+        unsigned long mvMaxSec = (unsigned long)constrain(manualValveMaxMin, 1, 30) * 60UL;
+        if (mvElapsed >= mvMaxSec) {
+          // Coil Overheat Auto-Shutoff Protection: prevent 12V solenoid valve burnout if forgotten ON!
+          manualValveOvr = false;
+          manualValveRemSec = 0;
+          setRelay(PIN_VALVE, stateValve, false);
+          setProbePower(false, false);
+          updateReservoirPumpEngine(now);
+          setStateTextSafe("VALVE AUTO-OFF");
+          setAlertTextSafe("🛡️ Solenoid Valve Auto-OFF (" + String(manualValveMaxMin) + "m Coil Protection).");
+          queueVoiceAlert("/voice/valve_off.mp3", "Solenoid valve automatically turned off to protect coil from overheating.");
+          queueTelegramAlert("🛡️ SOLENOID VALVE AUTO-OFF:\nManual Valve reached " + String(manualValveMaxMin) + "-minute coil overheat limit and turned OFF automatically.");
+        } else {
+          manualValveRemSec = (int)(mvMaxSec - mvElapsed);
+          if (mvElapsed < (unsigned long)valveDelaySec) {
+            if (ecProbeActive || phProbeActive) setProbePower(false, false);
+            setStateTextSafe("VALVE FILL (" + String((int)valveDelaySec - (int)mvElapsed) + "s)");
+          } else {
+            if (!ecProbeActive || !phProbeActive) {
+              setProbePower(true, true);
+              forceSensorRefresh = true;
+              setAlertTextSafe("Solenoid Valve: Test Box Filled — Probes Active (Auto-OFF in " + String((manualValveRemSec + 59) / 60) + "m).");
+            }
+            int rm = manualValveRemSec / 60;
+            int rs = manualValveRemSec % 60;
+            char vBuf[24];
+            snprintf(vBuf, sizeof(vBuf), "VALVE ON (%dm%02ds)", rm, rs);
+            setStateTextSafe(String(vBuf));
+          }
+        }
+      }
       else if (resPumpForceOff) setStateTextSafe("RES PUMP OFF");
       else setStateTextSafe(SIMULATE_SENSORS ? ("SIM • TEST IN " + String(nextTestRemMin) + "m") : ("NEXT TEST: " + String(nextTestRemMin) + "m"));
 
@@ -3204,6 +3346,7 @@ void runAutomationEngine() {
       if (manualTestRequested || hourlyDue) {
         manualTestRequested = false;
         manualValveOvr = false;
+        manualValveRemSec = 0;
         ovrMixActive = false;
         setRelay(PIN_MIXER, stateMixer, false);
         valveSessionActive = true;
@@ -3622,8 +3765,7 @@ body{font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans
 .avatar-circle{width:42px;height:42px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#4ade80 0%,#059669 100%);border:1.5px solid #86efac;display:flex;align-items:center;justify-content:center;cursor:pointer}
 .pills-row{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px}
 .conn-pill{display:inline-flex;align-items:center;gap:7px;padding:6px 13px;border-radius:999px;background:rgba(8,52,33,.78);border:1px solid rgba(52,211,153,.52);color:#d1fae5;font-size:.74rem;font-weight:700;max-width:100%}
-.pulse-dot{width:8px;height:8px;border-radius:50%;background:#4ade80;color:#4ade80;box-shadow:0 0 8px #4ade80;animation:pulseGlow 2s infinite;flex-shrink:0}
-@keyframes pulseGlow{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.88)}}
+.pulse-dot{width:8px;height:8px;border-radius:50%;background:#4ade80;color:#4ade80;box-shadow:0 0 8px #4ade80;flex-shrink:0}
 .state-pill{display:inline-flex;align-items:center;gap:6px;padding:6px 14px;border-radius:999px;background:linear-gradient(90deg,rgba(6,78,59,.92),rgba(20,83,45,.95));border:1px solid #4ade80;color:#fff;font-size:.73rem;font-weight:800;cursor:pointer}
 .hero-banner{position:relative;border-radius:var(--radius-xl);padding:16px 18px;margin-bottom:14px;background:linear-gradient(105deg,rgba(3,28,15,.96) 0%,rgba(6,52,28,.88) 55%,rgba(16,185,129,.28) 100%);border:1.5px solid rgba(74,222,128,.62);box-shadow:0 10px 26px rgba(0,0,0,.55);display:flex;justify-content:space-between;align-items:center;gap:14px;overflow:hidden}
 .hero-banner.warn{background:linear-gradient(105deg,rgba(38,22,5,.96) 0%,rgba(68,38,8,.88) 55%,rgba(245,158,11,.26) 100%);border-color:rgba(251,191,36,.7)}
@@ -3741,91 +3883,121 @@ th{color:#6ee7b7;font-size:.68rem;text-transform:uppercase;background:rgba(6,32,
 #loginOverlay{position:fixed;inset:0;background:rgba(2,12,6,.96);backdrop-filter:blur(14px);z-index:9999;display:flex;align-items:center;justify-content:center;padding:20px}
 .login-card{background:linear-gradient(180deg,rgba(10,35,22,.96),rgba(4,17,10,.99));border:1.5px solid rgba(52,211,153,.58);border-radius:24px;padding:28px 24px;width:100%;max-width:360px;text-align:center}
 .dev-chip{display:inline-block;padding:2px 7px;border-radius:6px;background:rgba(6,182,212,.2);border:1px solid rgba(56,189,248,.5);color:#7dd3fc;font-size:.66rem;font-weight:800;margin-left:5px;vertical-align:middle}
-/* ===== GPU-ACCELERATED UI ANIMATIONS (Zero ESP32 CPU/RAM Overhead) ===== */
-body::before{content:'';position:fixed;inset:-25%;z-index:-1;pointer-events:none;background:radial-gradient(circle at 22% 24%,rgba(34,197,94,.16) 0%,transparent 38%),radial-gradient(circle at 78% 22%,rgba(6,182,212,.14) 0%,transparent 40%),radial-gradient(circle at 52% 84%,rgba(16,185,129,.10) 0%,transparent 42%);animation:shBgDrift 18s ease-in-out infinite alternate;will-change:transform}
-@keyframes shBgDrift{0%{transform:translate3d(-2%,-1%,0) scale(1)}100%{transform:translate3d(2%,2%,0) scale(1.06)}}
-.leaf-logo{animation:shLeafGlow 3.6s ease-in-out infinite}
-.leaf-logo svg{animation:shLeafSway 5s ease-in-out infinite;transform-origin:center bottom}
-@keyframes shLeafGlow{0%,100%{box-shadow:0 0 16px rgba(34,197,94,.38),inset 0 0 8px rgba(74,222,128,.18)}50%{box-shadow:0 0 26px rgba(74,222,128,.65),inset 0 0 12px rgba(74,222,128,.32)}}
-@keyframes shLeafSway{0%,100%{transform:rotate(-2deg) scale(1)}50%{transform:rotate(3deg) scale(1.05)}}
+/* ===== CLEAN STEADY UI & REAL PHYSICAL SVG SWITCH ANIMATIONS (Zero Blink / Zero Flicker) ===== */
 .icon-btn,.avatar-circle,.state-pill,.view-btn,.code-link,.play-btn,.del-btn,.btn-neon{transition:transform .16s cubic-bezier(.22,1,.36,1),box-shadow .22s ease,border-color .22s ease,filter .2s ease}
 .icon-btn:hover,.avatar-circle:hover,.state-pill:hover,.view-btn:hover{border-color:rgba(74,222,128,.85);box-shadow:0 0 14px rgba(34,197,94,.35)}
 .icon-btn:active,.avatar-circle:active,.state-pill:active,.btn-neon:active,.code-link:active,.play-btn:active,.del-btn:active{transform:scale(.94)}
-.btn-neon{position:relative;overflow:hidden}
-.btn-neon::after{content:'';position:absolute;top:0;left:-120%;width:60%;height:100%;background:linear-gradient(105deg,transparent,rgba(255,255,255,.22),transparent);transform:skewX(-18deg);transition:left .55s ease;pointer-events:none}
-.btn-neon:hover::after{left:140%}
-.btn-neon:hover{filter:brightness(1.08);box-shadow:0 6px 20px rgba(16,185,129,.32)}
-.pulse-dot{position:relative}
-.pulse-dot::after{content:'';position:absolute;inset:-4px;border-radius:50%;border:1.8px solid currentColor;opacity:0;animation:shRadar 2.2s cubic-bezier(0,.55,.45,1) infinite;pointer-events:none}
-@keyframes shRadar{0%{transform:scale(.7);opacity:.85}100%{transform:scale(2.5);opacity:0}}
-.notif-badge.warn{animation:shWarnPulse 1.7s ease-in-out infinite}
-@keyframes shWarnPulse{0%,100%{transform:scale(1);box-shadow:0 0 0 0 rgba(239,68,68,.65)}50%{transform:scale(1.1);box-shadow:0 0 0 6px rgba(239,68,68,0)}}
+.btn-neon:hover{filter:brightness(1.06);box-shadow:0 6px 18px rgba(16,185,129,.28)}
 .hero-banner{transition:border-color .35s ease,box-shadow .35s ease,background .35s ease}
-.hero-art{animation:shRayBreath 6s ease-in-out infinite}
-@keyframes shRayBreath{0%,100%{opacity:.34;transform:translateX(0)}50%{opacity:.54;transform:translateX(-6px)}}
-.hero-check{animation:shCheckGlow 2.8s ease-in-out infinite}
-@keyframes shCheckGlow{0%,100%{box-shadow:0 0 0 0 rgba(74,222,128,.45)}50%{box-shadow:0 0 0 8px rgba(74,222,128,0)}}
-.hero-banner.warn .hero-check{animation:shWarnPulse 1.8s ease-in-out infinite}
-.t-card{transition:transform .24s cubic-bezier(.22,1,.36,1),box-shadow .28s ease,border-color .28s ease;animation:shCardRise .48s cubic-bezier(.22,1,.36,1) both}
-.t-card:nth-child(2){animation-delay:.06s}
-.t-card:nth-child(3){animation-delay:.12s}
-.t-card:nth-child(4){animation-delay:.18s}
-@keyframes shCardRise{from{opacity:0;transform:translateY(14px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
-.t-card::before{content:'';position:absolute;inset:0;background:linear-gradient(125deg,rgba(255,255,255,.09) 0%,transparent 42%,transparent 100%);pointer-events:none;opacity:.75}
-.t-card:hover{transform:translateY(-2px);box-shadow:0 12px 26px rgba(0,0,0,.48)}
-.t-card.is-warn{border-color:rgba(251,191,36,.92)!important;animation:shCardWarn 1.9s ease-in-out infinite}
-@keyframes shCardWarn{0%,100%{box-shadow:0 0 0 0 rgba(245,158,11,.35),0 8px 20px rgba(0,0,0,.42)}50%{box-shadow:0 0 0 5px rgba(245,158,11,.14),0 0 22px rgba(245,158,11,.42)}}
-.t-ico svg{animation:shDropFloat 3.6s ease-in-out infinite}
-.t-card.green .t-ico svg{animation-delay:.4s}
-.t-card.amber .t-ico svg{animation-delay:.8s}
-.t-card.purple .t-ico svg{animation-delay:1.2s}
-@keyframes shDropFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-2.4px)}}
-.val-pop{animation:shValPop .44s cubic-bezier(.22,1,.36,1)}
-@keyframes shValPop{0%{transform:scale(1);text-shadow:0 0 0 transparent}38%{transform:scale(1.07);color:#86efac;text-shadow:0 0 14px rgba(74,222,128,.75)}100%{transform:scale(1);text-shadow:0 0 0 transparent}}
+.t-card{transition:transform .22s ease,box-shadow .25s ease,border-color .25s ease}
+.t-card::before{content:'';position:absolute;inset:0;background:linear-gradient(125deg,rgba(255,255,255,.08) 0%,transparent 42%,transparent 100%);pointer-events:none;opacity:.75}
+.t-card:hover{transform:translateY(-2px);box-shadow:0 12px 24px rgba(0,0,0,.45)}
+.t-card.is-warn{border-color:rgba(251,191,36,.88)!important;box-shadow:0 0 12px rgba(245,158,11,.22),0 8px 20px rgba(0,0,0,.42)}
 #tempFill{transition:y .58s cubic-bezier(.22,1,.36,1),height .58s cubic-bezier(.22,1,.36,1),fill .45s ease}
 #tempBulb{transition:fill .45s ease,filter .45s ease}
-#tempBulb.hot{filter:drop-shadow(0 0 6px #ef4444);animation:shHeatPulse 1.25s ease-in-out infinite}
-@keyframes shHeatPulse{0%,100%{opacity:1;filter:drop-shadow(0 0 4px #ef4444)}50%{opacity:.82;filter:drop-shadow(0 0 11px #f87171)}}
+#tempBulb.hot{filter:drop-shadow(0 0 5px rgba(239,68,68,.78))}
 #tempMistLine{transition:y1 .45s ease,y2 .45s ease}
 #humNeedle{transform-origin:70px 59px;transition:transform .75s cubic-bezier(.22,1.18,.36,1);will-change:transform}
-.ovr-pill{position:relative;overflow:hidden;transition:background .25s ease,border-color .25s ease,box-shadow .28s ease,transform .14s ease}
+.ovr-pill{position:relative;overflow:hidden;transition:background .24s ease,border-color .24s ease,box-shadow .24s ease,transform .14s ease}
 .ovr-pill:hover:not(.locked){border-color:rgba(74,222,128,.55)}
-.sw{transition:background .24s ease,border-color .24s ease,box-shadow .24s ease}
-.knob{transition:transform .24s cubic-bezier(.34,1.56,.64,1),background .2s ease}
-.ovr-pill.on .sw{box-shadow:0 0 10px rgba(34,197,94,.55)}
-#pResPump.on::after,#pMixer.on::after{content:'';position:absolute;top:0;left:-85%;width:75%;height:100%;background:linear-gradient(100deg,transparent,rgba(56,189,248,.18),rgba(74,222,128,.22),transparent);animation:shWaterSweep 2.1s linear infinite;pointer-events:none}
-@keyframes shWaterSweep{0%{left:-85%}100%{left:130%}}
-#pResPump.on .ovr-ico{animation:shWaveBob 1.5s ease-in-out infinite;background:rgba(6,182,212,.22)}
-@keyframes shWaveBob{0%,100%{transform:translateY(0) rotate(-3deg)}50%{transform:translateY(-2.5px) rotate(3deg)}}
-#pFan.on .ovr-ico{background:rgba(56,189,248,.22);box-shadow:0 0 12px rgba(56,189,248,.45)}
-#pFan.on .fan-svg{animation:shFanSpin 1.05s linear infinite}
+.sw{transition:background .22s ease,border-color .22s ease,box-shadow .22s ease}
+.knob{transition:transform .22s cubic-bezier(.34,1.56,.64,1),background .2s ease}
+.ovr-pill.on .sw{box-shadow:0 0 10px rgba(34,197,94,.5)}
+.ovr-ico{width:30px;height:30px;border-radius:9px;overflow:hidden;transition:background .25s ease,box-shadow .25s ease}
+.ico-svg{width:20px;height:20px;display:block;overflow:visible}
+/* 1. Reservoir Pump: Smooth flowing wave + steady floating droplets */
+#pResPump.on .ovr-ico{background:rgba(6,182,212,.26);box-shadow:0 0 12px rgba(56,189,248,.45)}
+#pResPump.on .rp-wave{animation:shWaveFlow 1.3s linear infinite}
+#pResPump.on .rp-drop1{animation:shDropBob 1.2s ease-in-out infinite alternate}
+#pResPump.on .rp-drop2{animation:shDropBob 1.2s ease-in-out .6s infinite alternate}
+@keyframes shWaveFlow{0%{transform:translateX(0)}100%{transform:translateX(-12px)}}
+@keyframes shDropBob{0%{transform:translateY(1.5px)}100%{transform:translateY(-2.4px)}}
+/* 2. NO Valve Diverter: Gate pivots 90 deg + steady water stream to Test Box */
+#pValve.on .ovr-ico{background:rgba(56,189,248,.26);box-shadow:0 0 12px rgba(56,189,248,.48)}
+#pValve .vlv-gate{transform-origin:12px 10px;transition:transform .38s cubic-bezier(.34,1.56,.64,1)}
+#pValve.on .vlv-gate{transform:rotate(90deg)}
+#pValve .vlv-flow{opacity:0;transition:opacity .25s ease}
+#pValve.on .vlv-flow{opacity:1;stroke-dasharray:2.4 2.4;animation:shPipeFlow .75s linear infinite}
+@keyframes shPipeFlow{from{stroke-dashoffset:9.6}to{stroke-dashoffset:0}}
+/* 3. Test EC -> pH Now: Smooth steady rising bubbles inside lab test tube */
+#pTestNow.on .ovr-ico,#pTestNow:hover .ovr-ico{background:rgba(6,182,212,.25);box-shadow:0 0 12px rgba(34,211,238,.44)}
+#pTestNow.on .tb-b1,#pTestNow:hover .tb-b1{animation:shBubbleBob 1.1s ease-in-out infinite alternate}
+#pTestNow.on .tb-b2,#pTestNow:hover .tb-b2{animation:shBubbleBob 1.1s ease-in-out .35s infinite alternate}
+#pTestNow.on .tb-b3,#pTestNow:hover .tb-b3{animation:shBubbleBob 1.1s ease-in-out .7s infinite alternate}
+@keyframes shBubbleBob{0%{transform:translateY(2.2px) scale(.86)}100%{transform:translateY(-3.6px) scale(1.06)}}
+/* 4 & 5. Nutrient A & B: Smooth growing & swaying hydroponic plant (Always visible, zero blink) */
+#pNutA.on .ovr-ico{background:rgba(56,189,248,.24);box-shadow:0 0 12px rgba(56,189,248,.48)}
+#pNutB.on .ovr-ico{background:rgba(34,197,94,.26);box-shadow:0 0 12px rgba(74,222,128,.5)}
+#pNutA .pl-stem,#pNutB .pl-stem{transform-origin:12px 20px}
+#pNutA .pl-l,#pNutB .pl-l{transform-origin:12px 14px}
+#pNutA .pl-r,#pNutB .pl-r{transform-origin:12px 12px}
+#pNutA .pl-top,#pNutB .pl-top{transform-origin:12px 7px}
+#pNutA.on .pl-stem,#pNutB.on .pl-stem{animation:shStemGrow 2.1s ease-in-out infinite alternate}
+#pNutA.on .pl-l,#pNutB.on .pl-l{animation:shLeafL 2.1s ease-in-out infinite alternate}
+#pNutA.on .pl-r,#pNutB.on .pl-r{animation:shLeafR 2.1s ease-in-out infinite alternate}
+#pNutA.on .pl-top,#pNutB.on .pl-top{animation:shBudGrow 2.1s ease-in-out infinite alternate}
+@keyframes shStemGrow{0%{transform:scaleY(.58)}100%{transform:scaleY(1.02)}}
+@keyframes shLeafL{0%{transform:scale(.66) rotate(14deg)}100%{transform:scale(1.05) rotate(-4deg)}}
+@keyframes shLeafR{0%{transform:scale(.66) rotate(-14deg)}100%{transform:scale(1.05) rotate(4deg)}}
+@keyframes shBudGrow{0%{transform:scale(.7) translateY(2.4px)}100%{transform:scale(1.08) translateY(-1px)}}
+/* 6 & 7. pH UP & pH DOWN: Smooth gliding arrows (Zero blink) */
+#pPhUp.on .ovr-ico{background:rgba(168,85,247,.28);box-shadow:0 0 12px rgba(192,132,252,.48)}
+#pPhDown.on .ovr-ico{background:rgba(245,158,11,.26);box-shadow:0 0 12px rgba(251,191,36,.48)}
+#pPhUp.on .ar-u1{animation:shGlideUp 1.05s ease-in-out infinite alternate}
+#pPhUp.on .ar-u2{animation:shGlideUp 1.05s ease-in-out .35s infinite alternate}
+@keyframes shGlideUp{0%{transform:translateY(2.2px)}100%{transform:translateY(-2.6px)}}
+#pPhDown.on .ar-d1{animation:shGlideDown 1.05s ease-in-out infinite alternate}
+#pPhDown.on .ar-d2{animation:shGlideDown 1.05s ease-in-out .35s infinite alternate}
+@keyframes shGlideDown{0%{transform:translateY(-2.6px)}100%{transform:translateY(2.2px)}}
+/* 8. Water Mixer: Smooth swirling double-ring water vortex */
+#pMixer.on .ovr-ico{background:rgba(6,182,212,.28);box-shadow:0 0 12px rgba(34,211,238,.5)}
+#pMixer .vx-outer,#pMixer .vx-inner{transform-origin:12px 12px}
+#pMixer.on .vx-outer{animation:shFanSpin 1.15s linear infinite}
+#pMixer.on .vx-inner{animation:shFanSpin .72s linear infinite}
+/* 9. Misting Pump: Smooth mist spray drift (Zero blink) */
+#pMist.on .ovr-ico{background:rgba(168,85,247,.28);box-shadow:0 0 12px rgba(192,132,252,.48)}
+#pMist .ms-p1,#pMist .ms-p2,#pMist .ms-p3{opacity:.55;transition:opacity .25s ease}
+#pMist.on .ms-p1,#pMist.on .ms-p2,#pMist.on .ms-p3{opacity:.95}
+#pMist.on .ms-p1{animation:shMistDriftL 1.15s ease-in-out infinite alternate}
+#pMist.on .ms-p2{animation:shMistDriftC 1.15s ease-in-out .25s infinite alternate}
+#pMist.on .ms-p3{animation:shMistDriftR 1.15s ease-in-out .5s infinite alternate}
+@keyframes shMistDriftL{0%{transform:translate(1.2px,-1.5px) scale(.84)}100%{transform:translate(-2px,2.4px) scale(1.08)}}
+@keyframes shMistDriftC{0%{transform:translate(0,-1.5px) scale(.84)}100%{transform:translate(0,2.8px) scale(1.1)}}
+@keyframes shMistDriftR{0%{transform:translate(-1.2px,-1.5px) scale(.84)}100%{transform:translate(2px,2.4px) scale(1.08)}}
+/* 10. Exhaust Fan: Smooth spinning 4-blade turbine */
+#pFan.on .ovr-ico{background:rgba(56,189,248,.26);box-shadow:0 0 12px rgba(56,189,248,.5)}
+#pFan .fan-blades{transform-origin:12px 12px}
+#pFan.on .fan-blades{animation:shFanSpin .85s linear infinite}
 @keyframes shFanSpin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
-#pMixer.on .ovr-ico{animation:shMixerSwirl 1.35s ease-in-out infinite;background:rgba(56,189,248,.22)}
-@keyframes shMixerSwirl{0%,100%{transform:scale(1) rotate(0deg)}50%{transform:scale(1.12) rotate(16deg)}}
-#pMist.on .ovr-ico{animation:shMistFloat 1.6s ease-in-out infinite;background:rgba(168,85,247,.26)}
-@keyframes shMistFloat{0%,100%{transform:translateX(0) scale(1);opacity:1}50%{transform:translateX(3px) scale(1.1);opacity:.78}}
-#pNutA.on,#pNutB.on,#pPhUp.on,#pPhDown.on,#pValve.on{animation:shDoseGlow 1.35s ease-in-out infinite}
-#pNutA.on .ovr-ico,#pNutB.on .ovr-ico,#pPhUp.on .ovr-ico,#pPhDown.on .ovr-ico,#pValve.on .ovr-ico{animation:shDoseIcon 1.1s ease-in-out infinite;background:rgba(74,222,128,.24)}
-@keyframes shDoseGlow{0%,100%{box-shadow:0 0 12px rgba(34,197,94,.38)}50%{box-shadow:0 0 22px rgba(74,222,128,.72)}}
-@keyframes shDoseIcon{0%,100%{transform:scale(1)}50%{transform:scale(1.14)}}
-.ovr-pill.stop-btn:hover{box-shadow:0 0 18px rgba(239,68,68,.52);border-color:#fca5a5}
-.unlock-pill.locked{animation:shWarnPulse 1.7s ease-in-out infinite}
-.page.active{animation:shPageIn .28s cubic-bezier(.22,1,.36,1) both}
-@keyframes shPageIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+/* 11. Emergency Stop: Crisp steady safety octagon */
+.ovr-pill.stop-btn:hover{box-shadow:0 0 16px rgba(239,68,68,.5);border-color:#fca5a5}
+/* 12. Voice Alerts: Steady sound waves with gentle motion when ON / Mute Slash when OFF */
+#pVoiceMute.on .ovr-ico{background:rgba(34,197,94,.22);box-shadow:0 0 10px rgba(74,222,128,.38)}
+#pVoiceMute .sp-w1,#pVoiceMute .sp-w2{opacity:0;transition:opacity .2s ease}
+#pVoiceMute.on .sp-w1{opacity:.95;animation:shSoundShift 1.5s ease-in-out infinite alternate}
+#pVoiceMute.on .sp-w2{opacity:.95;animation:shSoundShift 1.5s ease-in-out .35s infinite alternate}
+#pVoiceMute .sp-slash{opacity:1;transition:opacity .2s ease}
+#pVoiceMute.on .sp-slash{opacity:0}
+@keyframes shSoundShift{0%{transform:translateX(0)}100%{transform:translateX(1.3px)}}
+/* 13. Test Speaker: Smooth audio equalizer bars on Play/Hover */
+#pTestVoice.playing .ovr-ico,#pTestVoice:hover .ovr-ico{background:rgba(56,189,248,.24);box-shadow:0 0 12px rgba(56,189,248,.42)}
+#pTestVoice .eq-1,#pTestVoice .eq-2,#pTestVoice .eq-3{transform-origin:center bottom;transform-box:fill-box}
+#pTestVoice.playing .eq-1,#pTestVoice:hover .eq-1{animation:shEqBar .62s ease-in-out infinite}
+#pTestVoice.playing .eq-2,#pTestVoice:hover .eq-2{animation:shEqBar .62s ease-in-out .18s infinite}
+#pTestVoice.playing .eq-3,#pTestVoice:hover .eq-3{animation:shEqBar .62s ease-in-out .36s infinite}
+@keyframes shEqBar{0%,100%{transform:scaleY(.38)}50%{transform:scaleY(1.12)}}
+.page.active{animation:shPageIn .24s cubic-bezier(.22,1,.36,1) both}
+@keyframes shPageIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
 .nav-tab{transition:color .2s ease}
-.nav-tab svg{transition:transform .24s cubic-bezier(.34,1.56,.64,1),filter .2s ease}
-.nav-tab.active svg{transform:translateY(-2px) scale(1.09);filter:drop-shadow(0 0 6px rgba(74,222,128,.65))}
-.nav-tab.active::before{animation:shTabBar .26s cubic-bezier(.34,1.56,.64,1) both;box-shadow:0 0 10px #4ade80}
-@keyframes shTabBar{from{transform:scaleX(.2);opacity:0}to{transform:scaleX(1);opacity:1}}
-.toast{animation:shToastIn .28s cubic-bezier(.22,1.18,.36,1) both}
-@keyframes shToastIn{from{opacity:0;transform:translateY(-14px) scale(.95)}to{opacity:1;transform:translateY(0) scale(1)}}
-.login-card{animation:shModalIn .34s cubic-bezier(.22,1,.36,1) both;box-shadow:0 20px 50px rgba(0,0,0,.68),0 0 32px rgba(16,185,129,.18)}
-@keyframes shModalIn{from{opacity:0;transform:translateY(18px) scale(.94)}to{opacity:1;transform:translateY(0) scale(1)}}
+.nav-tab svg{transition:transform .22s cubic-bezier(.34,1.56,.64,1),filter .2s ease}
+.nav-tab.active svg{transform:translateY(-2px) scale(1.08);filter:drop-shadow(0 0 6px rgba(74,222,128,.6))}
+.nav-tab.active::before{box-shadow:0 0 8px #4ade80}
+.toast{animation:shToastIn .26s cubic-bezier(.22,1.18,.36,1) both}
+@keyframes shToastIn{from{opacity:0;transform:translateY(-12px) scale(.96)}to{opacity:1;transform:translateY(0) scale(1)}}
+.login-card{box-shadow:0 20px 50px rgba(0,0,0,.68),0 0 28px rgba(16,185,129,.16)}
 .login-card.shake{animation:shShake .42s ease both!important;border-color:#f87171!important}
 @keyframes shShake{0%,100%{transform:translateX(0)}18%,54%{transform:translateX(-8px)}36%,72%{transform:translateX(8px)}86%{transform:translateX(-4px)}}
-.batch-inspector{animation:shPageIn .3s cubic-bezier(.22,1,.36,1) both}
-.bi-progress-bar{position:relative;overflow:hidden;transition:width .78s cubic-bezier(.22,1,.36,1);background:linear-gradient(90deg,#06b6d4,#10b981,#4ade80,#10b981);background-size:200% 100%;animation:shBarFlow 2.6s linear infinite}
-@keyframes shBarFlow{0%{background-position:0% 50%}100%{background-position:200% 50%}}
+.bi-progress-bar{transition:width .72s cubic-bezier(.22,1,.36,1)}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 </style>
 </head>
@@ -3921,19 +4093,19 @@ body::before{content:'';position:fixed;inset:-25%;z-index:-1;pointer-events:none
           <div class="panel-head"><div class="panel-title"><span style="color:#fbbf24;font-size:1.1rem;">⚡</span><span>Smart Override & Voice Speaker</span></div><div class="unlock-pill tnum" id="lockBadge">🔒 Unlocked</div></div>
           <p class="panel-desc">Tap <b>Reservoir Irrigation Pump</b> to toggle ON/OFF. Tap <b>Test EC → pH Now</b> to run isolated EC first, then pH after 3s.</p>
           <div class="ovr-grid">
-            <button id="pResPump" class="ovr-pill wide" onclick="togglePump('respump')"><div class="ovr-left"><div class="ovr-ico">🌊</div><div class="ovr-txt-wrap"><span class="ovr-txt">Reservoir Irrigation Pump (Dilig)</span><span class="ovr-sub tnum" id="subResPump">AUTO: 30m ON / 10m OFF • Cont: 9:30 AM–3:30 PM</span></div></div><div class="sw"><div class="knob"></div></div></button>
-            <button id="pValve" class="ovr-pill" onclick="togglePump('valve')"><div class="ovr-left"><div class="ovr-ico">🚰</div><div class="ovr-txt-wrap"><span class="ovr-txt">NO Valve Diverter</span><span class="ovr-sub tnum" id="subValve">MAIN OPEN • Next: 60m</span></div></div><div class="sw"><div class="knob"></div></div></button>
-            <button id="pTestNow" class="ovr-pill" onclick="togglePump('testnow')"><div class="ovr-left"><div class="ovr-ico">🧪</div><div class="ovr-txt-wrap"><span class="ovr-txt">Test EC → pH Now</span><span class="ovr-sub tnum" id="subTestNow">EC (30s) → 3s → pH (30s)</span></div></div></button>
-            <button id="pNutA" class="ovr-pill" onclick="togglePump('nuta')"><div class="ovr-left"><div class="ovr-ico">💙</div><div class="ovr-txt-wrap"><span class="ovr-txt">Nutrient A</span><span class="ovr-sub" id="subNutA">Auto Mix → Nut B (3s)</span></div></div><div class="sw"><div class="knob"></div></div></button>
-            <button id="pNutB" class="ovr-pill" onclick="togglePump('nutb')"><div class="ovr-left"><div class="ovr-ico">🌱</div><div class="ovr-txt-wrap"><span class="ovr-txt">Nutrient B</span><span class="ovr-sub" id="subNutB">Auto Mix → Nut A (3s)</span></div></div><div class="sw"><div class="knob"></div></div></button>
-            <button id="pPhUp" class="ovr-pill" onclick="togglePump('phup')"><div class="ovr-left"><div class="ovr-ico">⬆️</div><div class="ovr-txt-wrap"><span class="ovr-txt">pH UP Dose</span><span class="ovr-sub" id="subPhUp">Alkaline Burst (3s)</span></div></div><div class="sw"><div class="knob"></div></div></button>
-            <button id="pPhDown" class="ovr-pill" onclick="togglePump('phdown')"><div class="ovr-left"><div class="ovr-ico">⬇️</div><div class="ovr-txt-wrap"><span class="ovr-txt">pH DOWN Dose</span><span class="ovr-sub" id="subPhDn">Acidic Burst (3s)</span></div></div><div class="sw"><div class="knob"></div></div></button>
-            <button id="pMixer" class="ovr-pill" onclick="togglePump('mixer')"><div class="ovr-left"><div class="ovr-ico">💦</div><div class="ovr-txt-wrap"><span class="ovr-txt">Water Mixer</span><span class="ovr-sub">Reservoir Circulation</span></div></div><div class="sw"><div class="knob"></div></div></button>
-            <button id="pMist" class="ovr-pill" onclick="togglePump('mist')"><div class="ovr-left"><div class="ovr-ico">💨</div><div class="ovr-txt-wrap"><span class="ovr-txt">Misting Pump</span><span class="ovr-sub">Dry Humidity Control</span></div></div><div class="sw"><div class="knob"></div></div></button>
-            <button id="pFan" class="ovr-pill" onclick="togglePump('fan')"><div class="ovr-left"><div class="ovr-ico"><svg class="fan-svg" width="17" height="17" viewBox="0 0 24 24" fill="none"><path d="M12 12C12 7.5 15.5 4 17.5 6C19.5 8 16.5 11.5 12 12ZM12 12C16.5 12 20 15.5 18 17.5C16 19.5 12.5 16.5 12 12ZM12 12C12 16.5 8.5 20 6.5 18C4.5 16 7.5 12.5 12 12ZM12 12C7.5 12 4 8.5 6 6.5C8 4.5 11.5 7.5 12 12Z" fill="#38bdf8" fill-opacity=".85" stroke="#bae6fd" stroke-width="1.2" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.2" fill="#f8fafc"/></svg></div><div class="ovr-txt-wrap"><span class="ovr-txt">Exhaust Fan</span><span class="ovr-sub">Temp & Air Exchange</span></div></div><div class="sw"><div class="knob"></div></div></button>
-            <button class="ovr-pill stop-btn" onclick="togglePump('stop')"><div class="ovr-left"><div class="ovr-ico" style="background:rgba(239,68,68,0.28);">🛑</div><div class="ovr-txt-wrap"><span class="ovr-txt">Emergency Stop</span><span class="ovr-sub">Halt All Relays</span></div></div></button>
-            <button id="pVoiceMute" class="ovr-pill on" onclick="togglePump('voice')"><div class="ovr-left"><div class="ovr-ico" id="icoVoice">🔊</div><div class="ovr-txt-wrap"><span class="ovr-txt" id="txtVoice">Voice Alerts</span><span class="ovr-sub" id="subVoice">Human Voice Active</span></div></div><div class="sw"><div class="knob"></div></div></button>
-            <button id="pTestVoice" class="ovr-pill" onclick="togglePump('testvoice')"><div class="ovr-left"><div class="ovr-ico">🎙️</div><div class="ovr-txt-wrap"><span class="ovr-txt">Test Speaker</span><span class="ovr-sub">Play Voice Sample</span></div></div></button>
+            <button id="pResPump" class="ovr-pill wide" onclick="togglePump('respump')"><div class="ovr-left"><div class="ovr-ico"><svg class="ico-svg" viewBox="0 0 24 24" fill="none"><defs><clipPath id="rpClip"><circle cx="12" cy="12" r="9.5"/></clipPath></defs><circle cx="12" cy="12" r="9.5" fill="rgba(6,182,212,.14)" stroke="#38bdf8" stroke-width="1.5"/><g clip-path="url(#rpClip)"><path class="rp-wave" d="M-2 13.5Q1 10.8 4 13.5T10 13.5T16 13.5T22 13.5T28 13.5T34 13.5V23H-2Z" fill="#06b6d4" fill-opacity=".68" stroke="#67e8f9" stroke-width="1.2"/></g><circle class="rp-drop1" cx="9" cy="8.2" r="1.4" fill="#bae6fd"/><circle class="rp-drop2" cx="15.2" cy="7.2" r="1.1" fill="#67e8f9"/></svg></div><div class="ovr-txt-wrap"><span class="ovr-txt">Reservoir Irrigation Pump (Dilig)</span><span class="ovr-sub tnum" id="subResPump">AUTO: 30m ON / 10m OFF • Cont: 9:30 AM–3:30 PM</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button id="pValve" class="ovr-pill" onclick="togglePump('valve')"><div class="ovr-left"><div class="ovr-ico"><svg class="ico-svg" viewBox="0 0 24 24" fill="none"><path d="M2 10H22M12 10V21" stroke="#64748b" stroke-width="4.2" stroke-linecap="round"/><path d="M2 10H22M12 10V21" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/><path class="vlv-flow" d="M3 10H12V21" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="10" r="4.2" fill="#064e3b" stroke="#4ade80" stroke-width="1.4"/><line class="vlv-gate" x1="8.8" y1="10" x2="15.2" y2="10" stroke="#f8fafc" stroke-width="2" stroke-linecap="round"/><path d="M9.5 4.2H14.5M12 4.2V6" stroke="#38bdf8" stroke-width="1.6" stroke-linecap="round"/></svg></div><div class="ovr-txt-wrap"><span class="ovr-txt">NO Valve Diverter</span><span class="ovr-sub tnum" id="subValve">MAIN OPEN • Next: 60m</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button id="pTestNow" class="ovr-pill" onclick="togglePump('testnow')"><div class="ovr-left"><div class="ovr-ico"><svg class="ico-svg" viewBox="0 0 24 24" fill="none"><path d="M8.5 3H15.5M10 3V9.5L6.2 17.5A2.2 2.2 0 0 0 8.2 20.5H15.8A2.2 2.2 0 0 0 17.8 17.5L14 9.5V3" stroke="#67e8f9" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M7.6 15.2H16.4L17.4 17.6A1.5 1.5 0 0 1 16 19.6H8A1.5 1.5 0 0 1 6.6 17.6Z" fill="#06b6d4" fill-opacity=".68"/><circle class="tb-b1" cx="10" cy="16.5" r="1.15" fill="#dcfce7"/><circle class="tb-b2" cx="13.8" cy="17.2" r="1.35" fill="#bae6fd"/><circle class="tb-b3" cx="11.9" cy="14.2" r=".95" fill="#4ade80"/></svg></div><div class="ovr-txt-wrap"><span class="ovr-txt">Test EC → pH Now</span><span class="ovr-sub tnum" id="subTestNow">EC (30s) → 3s → pH (30s)</span></div></div></button>
+            <button id="pNutA" class="ovr-pill" onclick="togglePump('nuta')"><div class="ovr-left"><div class="ovr-ico"><svg class="ico-svg" viewBox="0 0 24 24" fill="none"><path d="M6 20.5H18" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-opacity=".75"/><path class="pl-stem" d="M12 20V8.5" stroke="#4ade80" stroke-width="2" stroke-linecap="round"/><path class="pl-l" d="M12 14.5C8.2 14.5 5.6 12.2 5.8 9C8.8 9 11.4 11 12 14.5Z" fill="#38bdf8" fill-opacity=".78" stroke="#bae6fd" stroke-width="1.2" stroke-linejoin="round"/><path class="pl-r" d="M12 12.2C15.8 12.2 18.4 9.8 18.2 6.6C15.2 6.6 12.6 8.8 12 12.2Z" fill="#22c55e" fill-opacity=".78" stroke="#86efac" stroke-width="1.2" stroke-linejoin="round"/><path class="pl-top" d="M12 3.2C12 3.2 10 5.4 10 6.8A2 2 0 0 0 14 6.8C14 5.4 12 3.2 12 3.2Z" fill="#38bdf8" stroke="#e0f2fe" stroke-width="1"/></svg></div><div class="ovr-txt-wrap"><span class="ovr-txt">Nutrient A</span><span class="ovr-sub" id="subNutA">Auto Mix → Nut B (3s)</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button id="pNutB" class="ovr-pill" onclick="togglePump('nutb')"><div class="ovr-left"><div class="ovr-ico"><svg class="ico-svg" viewBox="0 0 24 24" fill="none"><path d="M6 20.5H18" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-opacity=".75"/><path class="pl-stem" d="M12 20V8" stroke="#86efac" stroke-width="2" stroke-linecap="round"/><path class="pl-l" d="M12 14.5C8.2 14.5 5.6 12.2 5.8 9C8.8 9 11.4 11 12 14.5Z" fill="#22c55e" fill-opacity=".82" stroke="#bbf7d0" stroke-width="1.2" stroke-linejoin="round"/><path class="pl-r" d="M12 12.2C15.8 12.2 18.4 9.8 18.2 6.6C15.2 6.6 12.6 8.8 12 12.2Z" fill="#10b981" fill-opacity=".85" stroke="#a7f3d0" stroke-width="1.2" stroke-linejoin="round"/><circle class="pl-top" cx="12" cy="5.6" r="2.2" fill="#4ade80" stroke="#dcfce7" stroke-width="1.1"/></svg></div><div class="ovr-txt-wrap"><span class="ovr-txt">Nutrient B</span><span class="ovr-sub" id="subNutB">Auto Mix → Nut A (3s)</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button id="pPhUp" class="ovr-pill" onclick="togglePump('phup')"><div class="ovr-left"><div class="ovr-ico"><svg class="ico-svg" viewBox="0 0 24 24" fill="none"><rect x="3.5" y="3.5" width="17" height="17" rx="5" fill="rgba(168,85,247,.16)" stroke="#c084fc" stroke-width="1.4"/><path class="ar-u1" d="M8 14.5L12 10.2L16 14.5" stroke="#e9d5ff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path class="ar-u2" d="M8 18L12 13.7L16 18" stroke="#a855f7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="ovr-txt-wrap"><span class="ovr-txt">pH UP Dose</span><span class="ovr-sub" id="subPhUp">Alkaline Burst (3s)</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button id="pPhDown" class="ovr-pill" onclick="togglePump('phdown')"><div class="ovr-left"><div class="ovr-ico"><svg class="ico-svg" viewBox="0 0 24 24" fill="none"><rect x="3.5" y="3.5" width="17" height="17" rx="5" fill="rgba(245,158,11,.16)" stroke="#fbbf24" stroke-width="1.4"/><path class="ar-d1" d="M8 9.5L12 13.8L16 9.5" stroke="#fef3c7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path class="ar-d2" d="M8 6L12 10.3L16 6" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="ovr-txt-wrap"><span class="ovr-txt">pH DOWN Dose</span><span class="ovr-sub" id="subPhDn">Acidic Burst (3s)</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button id="pMixer" class="ovr-pill" onclick="togglePump('mixer')"><div class="ovr-left"><div class="ovr-ico"><svg class="ico-svg" viewBox="0 0 24 24" fill="none"><g class="vx-outer"><path d="M12 3.2A8.8 8.8 0 0 1 20.5 9.8" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round"/><path d="M19.8 16.4A8.8 8.8 0 0 1 9.5 20.4" stroke="#06b6d4" stroke-width="2.2" stroke-linecap="round"/><path d="M4.2 15.8A8.8 8.8 0 0 1 7.6 4.4" stroke="#67e8f9" stroke-width="2.2" stroke-linecap="round"/></g><g class="vx-inner"><path d="M12 6.8A5.2 5.2 0 0 1 17.1 11.4" stroke="#bae6fd" stroke-width="1.8" stroke-linecap="round"/><path d="M12 17.2A5.2 5.2 0 0 1 6.9 12.6" stroke="#4ade80" stroke-width="1.8" stroke-linecap="round"/></g><circle cx="12" cy="12" r="2.1" fill="#e0f2fe"/></svg></div><div class="ovr-txt-wrap"><span class="ovr-txt">Water Mixer</span><span class="ovr-sub">Reservoir Circulation</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button id="pMist" class="ovr-pill" onclick="togglePump('mist')"><div class="ovr-left"><div class="ovr-ico"><svg class="ico-svg" viewBox="0 0 24 24" fill="none"><path d="M9 3.5H15L14 7.5H10L9 3.5Z" fill="#c084fc" stroke="#f3e8ff" stroke-width="1.2" stroke-linejoin="round"/><g class="ms-p1"><circle cx="7.5" cy="12.5" r="1.4" fill="#d8b4fe"/><circle cx="5.5" cy="16.5" r="1.1" fill="#a855f7"/></g><g class="ms-p2"><circle cx="12" cy="12.2" r="1.5" fill="#e0f2fe"/><circle cx="12" cy="17.2" r="1.2" fill="#38bdf8"/></g><g class="ms-p3"><circle cx="16.5" cy="12.5" r="1.4" fill="#d8b4fe"/><circle cx="18.5" cy="16.5" r="1.1" fill="#a855f7"/></g></svg></div><div class="ovr-txt-wrap"><span class="ovr-txt">Misting Pump</span><span class="ovr-sub">Dry Humidity Control</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button id="pFan" class="ovr-pill" onclick="togglePump('fan')"><div class="ovr-left"><div class="ovr-ico"><svg class="ico-svg" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9.6" stroke="#38bdf8" stroke-opacity=".35" stroke-width="1.2"/><g class="fan-blades"><path d="M12 12C12 7.2 15.6 3.8 17.6 5.8C19.6 7.8 16.5 11.4 12 12ZM12 12C16.8 12 20.2 15.6 18.2 17.6C16.2 19.6 12.6 16.5 12 12ZM12 12C12 16.8 8.4 20.2 6.4 18.2C4.4 16.2 7.5 12.6 12 12ZM12 12C7.2 12 3.8 8.4 5.8 6.4C7.8 4.4 11.4 7.5 12 12Z" fill="#38bdf8" fill-opacity=".88" stroke="#bae6fd" stroke-width="1.1" stroke-linejoin="round"/></g><circle cx="12" cy="12" r="2.3" fill="#f8fafc"/></svg></div><div class="ovr-txt-wrap"><span class="ovr-txt">Exhaust Fan</span><span class="ovr-sub">Temp & Air Exchange</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button class="ovr-pill stop-btn" onclick="togglePump('stop')"><div class="ovr-left"><div class="ovr-ico" style="background:rgba(239,68,68,0.28);"><svg class="ico-svg" viewBox="0 0 24 24" fill="none"><circle class="stp-ring" cx="12" cy="12" r="10" stroke="#fca5a5" stroke-width="1.3" stroke-dasharray="3 2.5"/><polygon points="8.2,3.8 15.8,3.8 20.2,8.2 20.2,15.8 15.8,20.2 8.2,20.2 3.8,15.8 3.8,8.2" fill="#ef4444" stroke="#fecaca" stroke-width="1.3"/><rect x="8.8" y="8.8" width="6.4" height="6.4" rx="1.2" fill="#fff"/></svg></div><div class="ovr-txt-wrap"><span class="ovr-txt">Emergency Stop</span><span class="ovr-sub">Halt All Relays</span></div></div></button>
+            <button id="pVoiceMute" class="ovr-pill on" onclick="togglePump('voice')"><div class="ovr-left"><div class="ovr-ico" id="icoVoice"><svg class="ico-svg" viewBox="0 0 24 24" fill="none"><path d="M4.5 9.5H8L12.8 5.5V18.5L8 14.5H4.5A1.2 1.2 0 0 1 3.3 13.3V10.7A1.2 1.2 0 0 1 4.5 9.5Z" fill="#4ade80" fill-opacity=".82" stroke="#dcfce7" stroke-width="1.2" stroke-linejoin="round"/><path class="sp-w1" d="M15.6 9.2A4 4 0 0 1 15.6 14.8" stroke="#86efac" stroke-width="1.8" stroke-linecap="round"/><path class="sp-w2" d="M18.2 6.8A7.2 7.2 0 0 1 18.2 17.2" stroke="#4ade80" stroke-width="1.8" stroke-linecap="round"/><line class="sp-slash" x1="4" y1="4" x2="20" y2="20" stroke="#f87171" stroke-width="2.2" stroke-linecap="round"/></svg></div><div class="ovr-txt-wrap"><span class="ovr-txt" id="txtVoice">Voice Alerts</span><span class="ovr-sub" id="subVoice">Human Voice Active</span></div></div><div class="sw"><div class="knob"></div></div></button>
+            <button id="pTestVoice" class="ovr-pill" onclick="togglePump('testvoice')"><div class="ovr-left"><div class="ovr-ico"><svg class="ico-svg" viewBox="0 0 24 24" fill="none"><rect x="4.5" y="4" width="6.5" height="10.5" rx="3.2" fill="#38bdf8" fill-opacity=".75" stroke="#bae6fd" stroke-width="1.3"/><path d="M3 11.5A4.8 4.8 0 0 0 12.5 11.5M7.75 16.3V19.5M5.5 19.5H10" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round"/><rect class="eq-1" x="14.5" y="11" width="2" height="7" rx="1" fill="#4ade80"/><rect class="eq-2" x="17.5" y="7" width="2" height="11" rx="1" fill="#38bdf8"/><rect class="eq-3" x="20.5" y="10" width="2" height="8" rx="1" fill="#67e8f9"/></svg></div><div class="ovr-txt-wrap"><span class="ovr-txt">Test Speaker</span><span class="ovr-sub">Play Voice Sample</span></div></div></button>
           </div>
         </div>
         <div class="sub-rules">
@@ -4017,13 +4189,18 @@ body::before{content:'';position:fixed;inset:-25%;z-index:-1;pointer-events:none
           <div class="panel-head"><div class="panel-title">🌊 Reservoir Irrigation Pump Schedule</div><span class="t-badge tnum" id="resSchedBadge">AUTO</span></div>
           <div class="row"><div class="fg"><label>Cycle ON (min)</label><input type="number" id="inResOnMin" value="30"></div><div class="fg"><label>Cycle OFF (min)</label><input type="number" id="inResOffMin" value="10"></div></div>
           <div class="row"><div class="fg"><label>Continuous Start</label><input type="time" id="inResStart" value="09:30"></div><div class="fg"><label>Continuous End</label><input type="time" id="inResEnd" value="15:30"></div></div>
+          <div style="margin:6px 0 10px 0;padding:9px 11px;border-radius:12px;background:rgba(3,18,12,.82);border:1px solid rgba(52,211,153,.32);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <label class="sub-chk" style="font-size:.74rem;"><input type="checkbox" id="chkFloatSw" onchange="toggleFloatSw()"> 🛡️ Low-Water Float Switch (GPIO 4, NC)</label>
+            <span class="t-badge tnum" id="floatStatBadge">OFF • Pin4: --</span>
+          </div>
           <button class="btn-neon" onclick="saveConfig()">💾 Save Reservoir Schedule & Timers</button>
         </div>
 
         <div class="glass-panel" style="margin-bottom:14px;">
           <div class="panel-head"><div class="panel-title">🚰 Hourly NO Valve Diverter & Seq Test</div><span class="t-badge tnum" id="valveSchedBadge">60m</span></div>
-          <div class="row"><div class="fg"><label>Auto Test Interval (min)</label><input type="number" id="inValveInt" value="60"></div><div class="fg"><label>Valve Pre-Test Delay (sec)</label><input type="number" id="inValveDel" value="8"></div></div>
+          <div class="row"><div class="fg"><label>Auto Test Interval (min)</label><input type="number" id="inValveInt" value="60"></div><div class="fg"><label>Valve Pre-Test Delay (sec)</label><input type="number" id="inValveDel" value="10"></div></div>
           <div class="row"><div class="fg"><label>EC / pH Sampling (sec each)</label><input type="number" id="inValveTst" value="30"></div><div class="fg"><label>Max Dose Cycles (each)</label><input type="number" id="inMaxCycles" value="5"></div></div>
+          <div class="fg" style="margin-bottom:10px;"><label>🛡️ Manual Valve Coil Auto-OFF Limit (1–30 min)</label><input type="number" id="inValveMaxMin" min="1" max="30" value="10"></div>
           <button class="btn-neon" onclick="saveConfig()">💾 Save Valve Test Schedule</button>
         </div>
 
@@ -4155,6 +4332,8 @@ body::before{content:'';position:fixed;inset:-25%;z-index:-1;pointer-events:none
               <option value="batch_new.mp3">New Seed Batch Logged (batch_new.mp3)</option>
               <option value="transplant.mp3">Day 14 Transplant Alert (transplant.mp3)</option>
               <option value="harvest.mp3">Day 30 Harvest Ready Alert (harvest.mp3)</option>
+              <option value="low_water.mp3">Low Water Tank Safety Halt (low_water.mp3)</option>
+              <option value="water_ok.mp3">Reservoir Water Level Restored (water_ok.mp3)</option>
             </select>
           </div>
           <input type="file" id="vFile" accept=".mp3,audio/mpeg" style="display:none" onchange="voiceFilePicked()">
@@ -4211,11 +4390,7 @@ function fmtUptime(s){const h=Math.floor(s/3600),m=Math.floor((s%3600)/60);retur
 function setValAnim(id,txt){
   const el=document.getElementById(id);if(!el)return;
   const s=String(txt);
-  if(el.innerText!==s){
-    const had=el.dataset.vInit==='1';
-    el.innerText=s;el.dataset.vInit='1';
-    if(had){el.classList.remove('val-pop');void el.offsetWidth;el.classList.add('val-pop');}
-  }
+  if(el.innerText!==s)el.innerText=s;
 }
 function shakeModal(ovId){
   const card=document.querySelector('#'+ovId+' .login-card');if(!card)return;
@@ -4290,8 +4465,7 @@ function switchTab(id){
 }
 function setBtn(id,on,lk){const e=document.getElementById(id);if(!e)return;e.classList.toggle('on',on);e.classList.toggle('locked',lk&&!on);}
 
-let chartRaf=0,lastChartTick=0;
-function drawSmoothWave(ctx,arr,col,w,h,pulse){
+function drawSmoothWave(ctx,arr,col,w,h){
   if(arr.length<2)return;
   const pL=32,pR=14,pT=16,pB=16,pW=Math.max(10,w-pL-pR),pH=Math.max(10,h-pT-pB),sX=pW/Math.max(1,arr.length-1);
   let lx=pL,ly=pT+pH;
@@ -4309,13 +4483,11 @@ function drawSmoothWave(ctx,arr,col,w,h,pulse){
   const grd=ctx.createLinearGradient(0,pT,0,pT+pH);
   grd.addColorStop(0,col+'2e');grd.addColorStop(1,col+'00');
   ctx.fillStyle=grd;ctx.fill();
-  const rOut=3.2+pulse*5.2;
-  ctx.beginPath();ctx.arc(lx,ly,rOut,0,Math.PI*2);ctx.strokeStyle=col;ctx.globalAlpha=Math.max(0,0.72*(1-pulse));ctx.lineWidth=1.5;ctx.stroke();
-  ctx.globalAlpha=1;ctx.beginPath();ctx.arc(lx,ly,3.1,0,Math.PI*2);ctx.fillStyle=col;ctx.fill();
+  ctx.beginPath();ctx.arc(lx,ly,3.2,0,Math.PI*2);ctx.fillStyle=col;ctx.fill();
   ctx.beginPath();ctx.arc(lx,ly,1.4,0,Math.PI*2);ctx.fillStyle='#fff';ctx.fill();
   ctx.restore();
 }
-function drawChart(ts){
+function drawChart(){
   const c=document.getElementById('trendCanvas');if(!c)return;
   const r=c.getBoundingClientRect();if(r.width<=0||r.height<=0)return;
   const dpr=window.devicePixelRatio||1,tW=Math.round(r.width*dpr),tH=Math.round(r.height*dpr);
@@ -4325,24 +4497,12 @@ function drawChart(ts){
   ctx.fillStyle='#94a3b8';ctx.font='600 10px sans-serif';
   const lbs=['100%','50%','0%'],pT=16,pB=16,pH=Math.max(10,h-pT-pB);
   for(let g=0;g<3;g++){const gy=pT+g*(pH/2);ctx.fillText(lbs[g],4,gy+3);ctx.strokeStyle='rgba(148,163,184,.15)';ctx.beginPath();ctx.moveTo(32,gy);ctx.lineTo(w-10,gy);ctx.stroke();}
-  const pulse=(((typeof ts==='number'?ts:performance.now())%1800)/1800);
-  drawSmoothWave(ctx,histPH,'#38bdf8',w,h,pulse);
-  drawSmoothWave(ctx,histEC,'#4ade80',w,h,(pulse+0.25)%1);
-  drawSmoothWave(ctx,histTemp,'#f59e0b',w,h,(pulse+0.5)%1);
-  drawSmoothWave(ctx,histHum,'#a855f7',w,h,(pulse+0.75)%1);
+  drawSmoothWave(ctx,histPH,'#38bdf8',w,h);
+  drawSmoothWave(ctx,histEC,'#4ade80',w,h);
+  drawSmoothWave(ctx,histTemp,'#f59e0b',w,h);
+  drawSmoothWave(ctx,histHum,'#a855f7',w,h);
   ctx.restore();
 }
-(function startChartPulse(){
-  const reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if(reduce)return;
-  function tick(ts){
-    if(activeTab==='dash'&&!document.hidden&&histPH.length>=2&&(ts-lastChartTick)>=50){
-      lastChartTick=ts;drawChart(ts);
-    }
-    chartRaf=requestAnimationFrame(tick);
-  }
-  chartRaf=requestAnimationFrame(tick);
-})();
 window.addEventListener('resize',()=>drawChart());
 
 function inspectBatch(idx){const b=cachedBatches.find(x=>x.id===idx);if(!b)return;const s=Number(b.sown),now=Math.floor(Date.now()/1000),days=Math.max(0,Math.floor((now-s)/86400)),pct=Math.min(100,Math.max(4,Math.round((days/35)*100)));let st=days<14?`Day ${days}/35 — Seedling (Transplant in ${14-days}d)`:(days<30?`Day ${days}/35 — Grow Box (Harvest in ${30-days}d)`:(days<=35?`Day ${days}/35 — HARVEST WINDOW!`:`Day ${days} — Completed`));document.getElementById('biTitle').innerText=`🔍 BATCH [${b.code}]`;document.getElementById('biCrop').innerText=`${b.code} — ${b.crop}`;document.getElementById('biQty').innerText=`${b.qty} pcs`;document.getElementById('biSown').innerText=fmtFullDate(s,true);document.getElementById('biTrans').innerText=fmtFullDate(s+1209600,true);document.getElementById('biHarv30').innerText=fmtFullDate(s+2592000,false);document.getElementById('biHarv35').innerText=fmtFullDate(s+3024000,false);document.getElementById('biStatus').innerText=st;document.getElementById('biProgBar').style.width=pct+'%';document.getElementById('batchInspector').style.display='block';}
@@ -4400,13 +4560,21 @@ function fetchStatus(forceNow=false){
     document.getElementById('uptimeText').innerText=fmtUptime(d.uptime||0);
     const hc=document.getElementById('hdrPhClock');if(hc)hc.innerText='Manila: '+(d.phTime||'UNSYNCED');
     const rtcMark=d.rtcOk?(d.rtcBatLow?'BAT!':'✓'):'✕';
-    const hb=document.getElementById('hwBadges');if(hb)hb.innerText=`ADS1:${d.adsOk?'✓':'✕'} ADS2:${d.ads2Ok?'✓':'✕'} LCD:${d.lcdOk?'✓':'✕'} RTC:${rtcMark}`;
+    const flMark=d.enFloatSw?(d.lowWater?'LOW!':'OK'):'OFF';
+    const hb=document.getElementById('hwBadges');if(hb)hb.innerText=`ADS1:${d.adsOk?'✓':'✕'} ADS2:${d.ads2Ok?'✓':'✕'} LCD:${d.lcdOk?'✓':'✕'} RTC:${rtcMark} FL:${flMark}`;
+    const fb=document.getElementById('floatStatBadge');
+    if(fb){
+      if(d.enFloatSw){fb.innerText=d.lowWater?'LOW WATER HALT!':'ACTIVE • WATER OK';fb.className=d.lowWater?'t-badge warn tnum':'t-badge tnum';}
+      else{fb.innerText='OFF • Pin4: '+(d.floatRawLow?'OPEN (LOW)':'CLOSED (OK)');fb.className='t-badge tnum';}
+    }
     const ns=d.dose||3,us=(d.phUpDose!==undefined?d.phUpDose:ns),ds=(d.phDnDose!==undefined?d.phDnDose:ns);
     document.getElementById('subNutA').innerText=`Auto Mix → Nut B (${ns}s)`;document.getElementById('subNutB').innerText=`Auto Mix → Nut A (${ns}s)`;
     document.getElementById('subPhUp').innerText=us>0?`Alkaline Burst (${us}s)`:'Disabled (0s)';document.getElementById('subPhDn').innerText=ds>0?`Acidic Burst (${ds}s)`:'Disabled (0s)';
-    document.getElementById('subResPump').innerText=`${d.resStatus||'AUTO'} • Sched: ${d.resOnMin}m ON/${d.resOffMin}m OFF (${d.resStart}–${d.resEnd} Cont.)`;
-    const rb=document.getElementById('resSchedBadge');if(rb){rb.innerText=d.resStatus||'AUTO';rb.className=d.resForceOff?'t-badge warn tnum':'t-badge tnum';}
-    const vOn=!!(d.pumps&&d.pumps.valve),vNext=(d.nextTestMin!==undefined)?d.nextTestMin:60;document.getElementById('subValve').innerText=vOn?(d.valveCycle>0?`DIVERTING • Cycle ${d.valveCycle}/${d.maxCycles||5}`:'DIVERTING • Test Box'):`MAIN OPEN • Next: ${vNext}m`;document.getElementById('subTestNow').innerText=`EC (${d.valveTstSec||30}s) → 3s → pH (${d.valveTstSec||30}s)`;
+    document.getElementById('subResPump').innerText=d.lowWater?'🚨 LOW WATER HALT — Refill Reservoir Tank!':`${d.resStatus||'AUTO'} • Sched: ${d.resOnMin}m ON/${d.resOffMin}m OFF (${d.resStart}–${d.resEnd} Cont.)`;
+    const rb=document.getElementById('resSchedBadge');if(rb){rb.innerText=d.lowWater?'LOW WATER':(d.resStatus||'AUTO');rb.className=(d.resForceOff||d.lowWater)?'t-badge warn tnum':'t-badge tnum';}
+    const vOn=!!(d.pumps&&d.pumps.valve),vNext=(d.nextTestMin!==undefined)?d.nextTestMin:60,vRem=Number(d.valveRemSec)||0;
+    const vRemTxt=vRem>0?` • Auto-OFF ${Math.floor(vRem/60)}m${String(vRem%60).padStart(2,'0')}s`:'';
+    document.getElementById('subValve').innerText=vOn?(d.valveCycle>0?`DIVERTING • Cycle ${d.valveCycle}/${d.maxCycles||5}`:`DIVERTING${vRemTxt||' • Test Box'}`):`MAIN OPEN • Next: ${vNext}m`;document.getElementById('subTestNow').innerText=`EC (${d.valveTstSec||30}s) → 3s → pH (${d.valveTstSec||30}s)`;
     const vb=document.getElementById('valveSchedBadge');if(vb){vb.innerText=vOn?'DIVERT ON':`Every ${d.valveIntMin||60}m`;vb.className=vOn?'t-badge warn tnum':'t-badge tnum';}
 
     const rSsid=d.staSsid||d.savedSSID||'';
@@ -4465,22 +4633,30 @@ function fetchStatus(forceNow=false){
 
     const humHigh=Math.max(70,hMistOff);
     const hW=d.adsOk||d.simMode,hA=d.dhtOk||d.simMode,pOk=hW&&(ph>=phMin&&ph<=phMax),eOk=hW&&(ec>=ecMin&&ec<=ecMax),tOk=hA&&(temp>-35&&temp<tFanOn),humOk=hA&&(hum>hMistOn&&hum<=humHigh);
-    document.getElementById('tagPH').innerText=!hW?'No Probe':(pOk?'Optimal':'Adjusting');document.getElementById('tagPH').className=pOk?'t-badge':'t-badge warn';
-    document.getElementById('tagEC').innerText=!hW?'No Probe':(eOk?'Optimal':(ec>ecMax?'High':'Dosing'));document.getElementById('tagEC').className=eOk?'t-badge':'t-badge warn';
+    const stU=String(d.stateText||'').toUpperCase();
+    const pPhUp=!!(d.pumps&&d.pumps.phup),pPhDn=!!(d.pumps&&d.pumps.phdown),pNutA=!!(d.pumps&&d.pumps.nuta),pNutB=!!(d.pumps&&d.pumps.nutb);
+    const phTag=!hW?'No Probe':(pPhUp?'Dosing UP':(pPhDn?'Dosing DN':(stU.startsWith('TESTING PH')?'Testing':(stU.startsWith('PH DELAY')||stU.startsWith('VALVE FILL')?'Valve Fill':(pOk?'Optimal':(ph>phMax?'High pH':'Low pH'))))));
+    const ecTag=!hW?'No Probe':(pNutA?'Dosing A':(pNutB?'Dosing B':(stU.startsWith('TESTING EC')?'Testing':(stU.startsWith('EC DELAY')||stU.startsWith('VALVE FILL')?'Valve Fill':(eOk?'Optimal':(ec>ecMax?'High EC':'Low EC'))))));
+    document.getElementById('tagPH').innerText=phTag;document.getElementById('tagPH').className=(pOk&&!pPhUp&&!pPhDn)?'t-badge':'t-badge warn';
+    document.getElementById('tagEC').innerText=ecTag;document.getElementById('tagEC').className=(eOk&&!pNutA&&!pNutB)?'t-badge':'t-badge warn';
     document.getElementById('tagTemp').innerText=!hA?'No Sensor':(temp>=tFanOn?'Fan ON':(temp<=tFanOff?'Good':'Normal'));document.getElementById('tagTemp').className=tOk?'t-badge':'t-badge warn';
     document.getElementById('tagHum').innerText=!hA?'No Sensor':(hum<=hMistOn?'Dry':(hum>humHigh?'Humid':'Perfect'));document.getElementById('tagHum').className=humOk?'t-badge':'t-badge warn';
     const cPH=document.getElementById('cardPH'),cEC=document.getElementById('cardEC'),cTp=document.getElementById('cardTemp'),cHm=document.getElementById('cardHum');
     if(cPH)cPH.classList.toggle('is-warn',!pOk);if(cEC)cEC.classList.toggle('is-warn',!eOk);if(cTp)cTp.classList.toggle('is-warn',!tOk);if(cHm)cHm.classList.toggle('is-warn',!humOk);
-    let iss=(!hW||!pOk?1:0)+(!hW||!eOk?1:0)+(!hA||!tOk?1:0)+(!hA||!humOk?1:0);const nb=document.getElementById('notifBadge'),hr=document.getElementById('heroBanner'),ht=document.getElementById('heroTitle');
-    if(!hW&&!hA){if(nb){nb.innerText='!';nb.className='notif-badge warn tnum';}if(hr)hr.className='hero-banner warn';if(ht)ht.innerText='Sensors Unplugged — Auto Dosing Paused';}
+    let iss=(!hW||!pOk?1:0)+(!hW||!eOk?1:0)+(!hA||!tOk?1:0)+(!hA||!humOk?1:0)+(d.lowWater?1:0);const nb=document.getElementById('notifBadge'),hr=document.getElementById('heroBanner'),ht=document.getElementById('heroTitle');
+    if(d.lowWater){if(nb){nb.innerText='!';nb.className='notif-badge warn tnum';}if(hr)hr.className='hero-banner warn';if(ht)ht.innerText='🚨 LOW WATER TANK — Pumps & Dosing Halted!';}
+    else if(!hW&&!hA){if(nb){nb.innerText='!';nb.className='notif-badge warn tnum';}if(hr)hr.className='hero-banner warn';if(ht)ht.innerText='Sensors Unplugged — Auto Dosing Paused';}
     else if(iss>0){if(nb){nb.innerText=String(iss);nb.className='notif-badge warn tnum';}if(hr)hr.className='hero-banner';if(ht)ht.innerText=d.simMode?'Simulation Mode Active — Testing Telemetry':'Auto AI Actively Balancing Nutrients & Climate';}
     else{if(nb){nb.innerText='✓';nb.className='notif-badge tnum';}if(hr)hr.className='hero-banner';if(ht)ht.innerText='Your Hydroponic System is Running Smoothly!';}
-    const lb=document.getElementById('lockBadge');lb.innerText=d.locked?'🔒 Locked ('+d.remSec+'s)':'🔒 Unlocked';lb.className=d.locked?'unlock-pill locked tnum':'unlock-pill tnum';
+    const lb=document.getElementById('lockBadge');lb.innerText=d.lowWater?'🚨 LOW WATER LOCK':(d.locked?'🔒 Locked ('+d.remSec+'s)':'🔒 Unlocked');lb.className=(d.locked||d.lowWater)?'unlock-pill locked tnum':'unlock-pill tnum';
 
     if(mySeq===tapSeq&&d.pumps){
-      setBtn('pResPump',!!d.pumps.respump,false);setBtn('pValve',vOn,d.locked);setBtn('pTestNow',false,d.locked);setBtn('pNutA',!!d.pumps.nuta,d.locked);setBtn('pNutB',!!d.pumps.nutb,d.locked);setBtn('pPhUp',!!d.pumps.phup,d.locked);setBtn('pPhDown',!!d.pumps.phdown,d.locked);setBtn('pMixer',!!d.pumps.mixer,d.locked);setBtn('pMist',!!d.pumps.mist,false);setBtn('pFan',!!d.pumps.fan,false);
-      const vEn=(d.enVoice!==undefined)?!!d.enVoice:true;setBtn('pVoiceMute',vEn,false);document.getElementById('icoVoice').innerText=vEn?'🔊':'🔇';document.getElementById('txtVoice').innerText=vEn?'Voice Alerts':'Voice Muted';document.getElementById('subVoice').innerText=vEn?'Human Voice Active':'Speaker Silent';
+      const testRun=stU.startsWith('EC DELAY')||stU.startsWith('TESTING EC')||stU.startsWith('EC OFF')||stU.startsWith('PH DELAY')||stU.startsWith('TESTING PH');
+      const wLk=!!d.lowWater,dLk=!!d.locked||wLk;
+      setBtn('pResPump',!!d.pumps.respump,wLk);setBtn('pValve',vOn,dLk);setBtn('pTestNow',testRun,dLk);setBtn('pNutA',!!d.pumps.nuta,dLk);setBtn('pNutB',!!d.pumps.nutb,dLk);setBtn('pPhUp',!!d.pumps.phup,dLk);setBtn('pPhDown',!!d.pumps.phdown,dLk);setBtn('pMixer',!!d.pumps.mixer,dLk);setBtn('pMist',!!d.pumps.mist,wLk);setBtn('pFan',!!d.pumps.fan,false);
+      const vEn=(d.enVoice!==undefined)?!!d.enVoice:true;setBtn('pVoiceMute',vEn,false);document.getElementById('txtVoice').innerText=vEn?'Voice Alerts':'Voice Muted';document.getElementById('subVoice').innerText=vEn?'Human Voice Active':'Speaker Silent';
       const simEl=document.getElementById('chkSimMode');if(simEl)simEl.checked=!!d.simMode;
+      const flEl=document.getElementById('chkFloatSw');if(flEl)flEl.checked=!!d.enFloatSw;
     }
 
     const nPH=(ph/12)*100,nEC=Math.min(100,ec*45),nTp=Math.min(100,Math.max(0,temp*1.8)),nHm=Math.min(100,hum);
@@ -4494,7 +4670,9 @@ function fetchStatus(forceNow=false){
       document.getElementById('inDesPPM').value=Math.round(Number(d.calEcRef!==undefined?d.calEcRef:1.41)*PPM_MULT);
       document.getElementById('inCalTempMin').value=Number(d.calTempMin!==undefined?d.calTempMin:-40).toFixed(1);document.getElementById('inCalTempMax').value=Number(d.calTempMax!==undefined?d.calTempMax:80).toFixed(1);
       document.getElementById('inResOnMin').value=d.resOnMin!==undefined?d.resOnMin:30;document.getElementById('inResOffMin').value=d.resOffMin!==undefined?d.resOffMin:10;document.getElementById('inResStart').value=d.resStart||'09:30';document.getElementById('inResEnd').value=d.resEnd||'15:30';
-      document.getElementById('inValveInt').value=d.valveIntMin!==undefined?d.valveIntMin:60;document.getElementById('inValveDel').value=d.valveDelSec!==undefined?d.valveDelSec:8;document.getElementById('inValveTst').value=d.valveTstSec!==undefined?d.valveTstSec:30;document.getElementById('inMaxCycles').value=d.maxCycles!==undefined?d.maxCycles:5;
+      document.getElementById('inValveInt').value=d.valveIntMin!==undefined?d.valveIntMin:60;document.getElementById('inValveDel').value=d.valveDelSec!==undefined?d.valveDelSec:10;document.getElementById('inValveTst').value=d.valveTstSec!==undefined?d.valveTstSec:30;document.getElementById('inMaxCycles').value=d.maxCycles!==undefined?d.maxCycles:5;
+      const vmEl=document.getElementById('inValveMaxMin');if(vmEl)vmEl.value=d.valveMaxMin!==undefined?d.valveMaxMin:10;
+      const flEl0=document.getElementById('chkFloatSw');if(flEl0)flEl0.checked=!!d.enFloatSw;
       document.getElementById('inSensSec').value=d.sensSec;document.getElementById('inDose').value=d.dose;document.getElementById('inPhUpDose').value=d.phUpDose!==undefined?d.phUpDose:d.dose;document.getElementById('inPhDnDose').value=d.phDnDose!==undefined?d.phDnDose:d.dose;document.getElementById('inMix').value=d.mix;document.getElementById('inWait').value=d.wait;document.getElementById('inMistSec').value=d.mistSec;document.getElementById('inMistCool').value=d.mistCool;document.getElementById('inFanSec').value=d.fanSec;document.getElementById('inTgInt').value=d.tgIntMin;
       document.getElementById('inEcMin').value=ecMin;document.getElementById('inEcMax').value=ecMax;document.getElementById('inPhMin').value=phMin;document.getElementById('inPhMax').value=phMax;
       document.getElementById('inFanOn').value=tFanOn.toFixed(1);document.getElementById('inFanOff').value=tFanOff.toFixed(1);
@@ -4512,7 +4690,9 @@ function togglePump(n){
   tapSeq++;
   const map={respump:'pResPump',valve:'pValve',mixer:'pMixer',mist:'pMist',fan:'pFan',voice:'pVoiceMute'};
   if(n==='stop'){
-    ['pResPump','pValve','pNutA','pNutB','pPhUp','pPhDown','pMixer','pMist','pFan'].forEach(id=>{const e=document.getElementById(id);if(e)e.classList.remove('on');});
+    ['pResPump','pValve','pTestNow','pNutA','pNutB','pPhUp','pPhDown','pMixer','pMist','pFan'].forEach(id=>{const e=document.getElementById(id);if(e)e.classList.remove('on');});
+  }else if(n==='testvoice'){
+    const tv=document.getElementById('pTestVoice');if(tv){tv.classList.add('playing');setTimeout(()=>tv.classList.remove('playing'),2600);}
   }else if(map[n]&&!(lastLocked&&(n==='valve'||n==='mixer'))){
     const e=document.getElementById(map[n]);
     if(e)e.classList.toggle('on');
@@ -4534,6 +4714,7 @@ function togglePump(n){
 
 function updateSubAuto(){api('/api/submode?ph='+(document.getElementById('chkAutoPH').checked?1:0)+'&ec='+(document.getElementById('chkAutoEC').checked?1:0)).then(()=>showToast('🤖 Auto AI Rules Updated')).catch(()=>{});}
 function toggleSimMode(){const simEl=document.getElementById('chkSimMode');if(!simEl)return;tapSeq++;const s=simEl.checked?1:0;api('/api/sim?en='+s).then(()=>{showToast(s?'🧪 Sim Mode Enabled':'🔬 Hardware Sensor Mode Enabled');fetchStatus(true);}).catch(()=>{fetchStatus(true);});}
+function toggleFloatSw(){const flEl=document.getElementById('chkFloatSw');if(!flEl)return;tapSeq++;const en=flEl.checked?1:0;api('/api/settings?enFloatSw='+en).then(()=>{showToast(en?'🛡️ Low-Water Float Switch Cutoff ENABLED (GPIO 4)':'🛡️ Low-Water Float Switch Cutoff DISABLED');fetchStatus(true);}).catch(()=>{fetchStatus(true);});}
 function saveManualCalibration(){
   if(firstLoad){showToast('⏳ Loading current settings...','warn');fetchStatus(true);return;}
   const q='phRef1='+encodeURIComponent(document.getElementById('inCalPhRef1').value)+'&phRef2='+encodeURIComponent(document.getElementById('inCalPhRef2').value)+'&phRef3='+encodeURIComponent(document.getElementById('inCalPhRef3').value)+'&ecRef='+encodeURIComponent(document.getElementById('inEcRef').value)+'&ecK='+encodeURIComponent(document.getElementById('inCalEcK').value)+'&waterTemp='+encodeURIComponent(document.getElementById('inWaterTemp').value)+'&sensMaxV='+encodeURIComponent(document.getElementById('inSensMaxV').value)+'&tMin0V='+encodeURIComponent(document.getElementById('inCalTempMin').value)+'&tMax5V='+encodeURIComponent(document.getElementById('inCalTempMax').value);
@@ -4561,8 +4742,10 @@ function saveConfig(){
   const phMin=parseFloat(document.getElementById('inPhMin').value),phMax=parseFloat(document.getElementById('inPhMax').value);
   if(!isNaN(ecMin)&&!isNaN(ecMax)&&ecMin>=ecMax){showToast('⚠️ EC Min must be less than EC Max','warn');return;}
   if(!isNaN(phMin)&&!isNaN(phMax)&&phMin>=phMax){showToast('⚠️ pH Min must be less than pH Max','warn');return;}
-  const q='sensSec='+encodeURIComponent(document.getElementById('inSensSec').value)+'&dose='+encodeURIComponent(document.getElementById('inDose').value)+'&phUpDose='+encodeURIComponent(document.getElementById('inPhUpDose').value)+'&phDnDose='+encodeURIComponent(document.getElementById('inPhDnDose').value)+'&mix='+encodeURIComponent(document.getElementById('inMix').value)+'&wait='+encodeURIComponent(document.getElementById('inWait').value)+'&mistSec='+encodeURIComponent(document.getElementById('inMistSec').value)+'&mistCool='+encodeURIComponent(document.getElementById('inMistCool').value)+'&fanSec='+encodeURIComponent(document.getElementById('inFanSec').value)+'&tgIntMin='+encodeURIComponent(document.getElementById('inTgInt').value)+'&valveIntMin='+encodeURIComponent(document.getElementById('inValveInt').value)+'&valveDelSec='+encodeURIComponent(document.getElementById('inValveDel').value)+'&valveTstSec='+encodeURIComponent(document.getElementById('inValveTst').value)+'&maxCycles='+encodeURIComponent(document.getElementById('inMaxCycles').value)+'&resOnMin='+encodeURIComponent(document.getElementById('inResOnMin').value)+'&resOffMin='+encodeURIComponent(document.getElementById('inResOffMin').value)+'&resStart='+encodeURIComponent(document.getElementById('inResStart').value)+'&resEnd='+encodeURIComponent(document.getElementById('inResEnd').value)+'&ecMin='+encodeURIComponent(document.getElementById('inEcMin').value)+'&ecMax='+encodeURIComponent(document.getElementById('inEcMax').value)+'&phMin='+encodeURIComponent(document.getElementById('inPhMin').value)+'&phMax='+encodeURIComponent(document.getElementById('inPhMax').value)+'&tFanOn='+tFanOn+'&tFanOff='+tFanOff+'&hMistOn='+hMistOn+'&hMistOff='+hMistOff+'&tgChat='+encodeURIComponent(document.getElementById('inTgChat').value)+'&tgToken='+encodeURIComponent(document.getElementById('inTgToken').value)+'&fbUrl='+encodeURIComponent(document.getElementById('inFbUrl').value)+'&fbApiKey='+encodeURIComponent(document.getElementById('inFbApiKey').value)+'&fbEmail='+encodeURIComponent(document.getElementById('inFbEmail').value)+'&fbPass='+encodeURIComponent(document.getElementById('inFbPass').value);
-  api('/api/settings?'+q).then(()=>{document.getElementById('inFbPass').value='';showToast('💾 Settings, Thresholds & Cloud Auth Saved!');firstLoad=true;fetchStatus(true);}).catch(()=>{});
+  const vmVal=document.getElementById('inValveMaxMin')?document.getElementById('inValveMaxMin').value:'10';
+  const flVal=(document.getElementById('chkFloatSw')&&document.getElementById('chkFloatSw').checked)?'1':'0';
+  const q='sensSec='+encodeURIComponent(document.getElementById('inSensSec').value)+'&dose='+encodeURIComponent(document.getElementById('inDose').value)+'&phUpDose='+encodeURIComponent(document.getElementById('inPhUpDose').value)+'&phDnDose='+encodeURIComponent(document.getElementById('inPhDnDose').value)+'&mix='+encodeURIComponent(document.getElementById('inMix').value)+'&wait='+encodeURIComponent(document.getElementById('inWait').value)+'&mistSec='+encodeURIComponent(document.getElementById('inMistSec').value)+'&mistCool='+encodeURIComponent(document.getElementById('inMistCool').value)+'&fanSec='+encodeURIComponent(document.getElementById('inFanSec').value)+'&tgIntMin='+encodeURIComponent(document.getElementById('inTgInt').value)+'&valveIntMin='+encodeURIComponent(document.getElementById('inValveInt').value)+'&valveDelSec='+encodeURIComponent(document.getElementById('inValveDel').value)+'&valveTstSec='+encodeURIComponent(document.getElementById('inValveTst').value)+'&maxCycles='+encodeURIComponent(document.getElementById('inMaxCycles').value)+'&valveMaxMin='+encodeURIComponent(vmVal)+'&enFloatSw='+flVal+'&resOnMin='+encodeURIComponent(document.getElementById('inResOnMin').value)+'&resOffMin='+encodeURIComponent(document.getElementById('inResOffMin').value)+'&resStart='+encodeURIComponent(document.getElementById('inResStart').value)+'&resEnd='+encodeURIComponent(document.getElementById('inResEnd').value)+'&ecMin='+encodeURIComponent(document.getElementById('inEcMin').value)+'&ecMax='+encodeURIComponent(document.getElementById('inEcMax').value)+'&phMin='+encodeURIComponent(document.getElementById('inPhMin').value)+'&phMax='+encodeURIComponent(document.getElementById('inPhMax').value)+'&tFanOn='+tFanOn+'&tFanOff='+tFanOff+'&hMistOn='+hMistOn+'&hMistOff='+hMistOff+'&tgChat='+encodeURIComponent(document.getElementById('inTgChat').value)+'&tgToken='+encodeURIComponent(document.getElementById('inTgToken').value)+'&fbUrl='+encodeURIComponent(document.getElementById('inFbUrl').value)+'&fbApiKey='+encodeURIComponent(document.getElementById('inFbApiKey').value)+'&fbEmail='+encodeURIComponent(document.getElementById('inFbEmail').value)+'&fbPass='+encodeURIComponent(document.getElementById('inFbPass').value);
+  api('/api/settings?'+q).then(()=>{document.getElementById('inFbPass').value='';showToast('💾 Settings, Safety & Cloud Auth Saved!');firstLoad=true;fetchStatus(true);}).catch(()=>{});
 }
 
 function saveAdminAp(){
@@ -5380,8 +5563,8 @@ void setupRoutes() {
     json += "\"calTempMin\":" + fmtJsonFloat(calTempMin, 1, -40.0f) + ",\"calTempMax\":" + fmtJsonFloat(calTempMax, 1, 80.0f) + ",";
     json += "\"resOnMin\":" + String(resOnMin) + ",\"resOffMin\":" + String(resOffMin) + ",\"resStart\":\"" + formatMinOfDay24(resContStartMin) + "\",\"resEnd\":\"" + formatMinOfDay24(resContEndMin) + "\",";
     json += "\"resForceOff\":" + String(resPumpForceOff ? "true" : "false") + ",\"resStatus\":\"" + escapeJson(rsCopy) + "\",";
-    json += "\"valveIntMin\":" + String(valveIntervalMin) + ",\"valveDelSec\":" + String(valveDelaySec) + ",\"valveTstSec\":" + String(valveTestSec) + ",\"maxCycles\":" + String(maxDoseCycles) + ",\"nextTestMin\":" + String(nextTestRemMin) + ",\"valveCycle\":" + String(activeCycleDisp) + ",";
-    json += "\"enAutoPH\":" + String(enableAutoPH ? "true" : "false") + ",\"enAutoEC\":" + String(enableAutoEC ? "true" : "false") + ",\"enVoice\":" + String(enableVoiceAlert ? "true" : "false") + ",";
+    json += "\"valveIntMin\":" + String(valveIntervalMin) + ",\"valveDelSec\":" + String(valveDelaySec) + ",\"valveTstSec\":" + String(valveTestSec) + ",\"maxCycles\":" + String(maxDoseCycles) + ",\"valveMaxMin\":" + String(manualValveMaxMin) + ",\"valveRemSec\":" + String(manualValveRemSec) + ",\"nextTestMin\":" + String(nextTestRemMin) + ",\"valveCycle\":" + String(activeCycleDisp) + ",";
+    json += "\"enAutoPH\":" + String(enableAutoPH ? "true" : "false") + ",\"enAutoEC\":" + String(enableAutoEC ? "true" : "false") + ",\"enVoice\":" + String(enableVoiceAlert ? "true" : "false") + ",\"enFloatSw\":" + String(enableFloatSwitch ? "true" : "false") + ",\"lowWater\":" + String(lowWaterFault ? "true" : "false") + ",\"floatRawLow\":" + String(floatPinLowRaw ? "true" : "false") + ",";
     json += "\"locked\":" + String(isDoserLocked() ? "true" : "false") + ",\"remSec\":" + String(doserRemSec) + ",";
     json += "\"stateText\":\"" + escapeJson(stCopy) + "\",\"alert\":\"" + escapeJson(alCopy) + "\",\"uptime\":" + String(millis() / 1000UL) + ",";
     json += "\"ecMin\":" + fmtJsonFloat(targetECMin, 2, 1.2f) + ",\"ecMax\":" + fmtJsonFloat(targetECMax, 2, 1.5f) + ",\"phMin\":" + fmtJsonFloat(targetPHMin, 2, 5.5f) + ",\"phMax\":" + fmtJsonFloat(targetPHMax, 2, 6.5f) + ",";
@@ -5514,6 +5697,11 @@ void setupRoutes() {
     if (server.hasArg("valveDelSec") && server.arg("valveDelSec").length() > 0) valveDelaySec = constrain((int)server.arg("valveDelSec").toInt(), 1, 300);
     if (server.hasArg("valveTstSec") && server.arg("valveTstSec").length() > 0) valveTestSec = constrain((int)server.arg("valveTstSec").toInt(), 5, 600);
     if (server.hasArg("maxCycles") && server.arg("maxCycles").length() > 0) maxDoseCycles = constrain((int)server.arg("maxCycles").toInt(), 1, 20);
+    if (server.hasArg("valveMaxMin") && server.arg("valveMaxMin").length() > 0) manualValveMaxMin = constrain((int)server.arg("valveMaxMin").toInt(), 1, 30);
+    if (server.hasArg("enFloatSw") && server.arg("enFloatSw").length() > 0) {
+      enableFloatSwitch = (server.arg("enFloatSw") == "1" || server.arg("enFloatSw") == "true");
+      updateFloatSwitchSafety(millis());
+    }
     if (server.hasArg("resOnMin") && server.arg("resOnMin").length() > 0) resOnMin = constrain((int)server.arg("resOnMin").toInt(), 1, 720);
     if (server.hasArg("resOffMin") && server.arg("resOffMin").length() > 0) resOffMin = constrain((int)server.arg("resOffMin").toInt(), 1, 720);
     if (server.hasArg("resStart") && server.arg("resStart").length() >= 4) resContStartMin = parseTimeHHMM(server.arg("resStart"), resContStartMin);
@@ -5854,6 +6042,7 @@ void setup() {
   digitalWrite(PIN_RES_PUMP, RELAY_OFF); pinMode(PIN_RES_PUMP, OUTPUT);
   digitalWrite(PIN_VALVE, RELAY_OFF);    pinMode(PIN_VALVE, OUTPUT);
   analogSetPinAttenuation(PIN_AQI, ADC_11db);
+  pinMode(PIN_FLOAT_SW, INPUT_PULLUP);
 
   if (PIN_PWR_EC >= 0) { digitalWrite(PIN_PWR_EC, PROBE_PWR_OFF); pinMode(PIN_PWR_EC, OUTPUT); }
   if (PIN_PWR_PH >= 0) { digitalWrite(PIN_PWR_PH, PROBE_PWR_OFF); pinMode(PIN_PWR_PH, OUTPUT); }
@@ -5947,6 +6136,13 @@ void setup() {
 
   readAllSensors(true);
   lastHourlyTest = millis();
+  // Immediate boot-time float switch check: never run Reservoir Pump dry even for 1ms after brownout!
+  floatPinLowRaw = (digitalRead(PIN_FLOAT_SW) == HIGH);
+  if (enableFloatSwitch && !SIMULATE_SENSORS && floatPinLowRaw) {
+    lowWaterFault = true;
+    setStateTextSafe("LOW WATER HALT");
+    setAlertTextSafe("⚠️ LOW WATER ON BOOT! Pumps & Dosing halted — Refill Reservoir!");
+  }
   if (isLicensed) updateReservoirPumpEngine(millis());
   updateLCDDisplay();
 
